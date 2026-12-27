@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 Виртуальный телефон для проверки WiFiCam без реального Android-устройства.
@@ -26,6 +26,7 @@ DISCOVERY_PORT = 45890
 VIDEO_PORT = 45891
 DISCOVER_REQUEST = b"WIFICAM_DISCOVER_V1"
 MSG_HELLO, MSG_CONTROL, MSG_STATUS, MSG_VIDEO, MSG_CONFIG, MSG_ERROR = 0x01, 0x02, 0x03, 0x10, 0x11, 0x7F
+MSG_AUDIO, MSG_AUDIO_CONFIG = 0x12, 0x13
 
 
 def log(*a):
@@ -185,6 +186,7 @@ class StreamWorker(threading.Thread):
                 return
             if has_idr and not streaming_sent:
                 streaming_sent = True
+                self.conn.mark_streaming()
                 self.conn.send_status("streaming", self.camera, self.width, self.height, 0)
                 log(f"[{self.camera}] поток пошёл: {self.width}x{self.height}@{self.fps} ({self.codec})")
             pts = int((time.monotonic() - t0) * 1_000_000)
@@ -220,6 +222,93 @@ class StreamWorker(threading.Thread):
                     pass
 
 
+class AudioWorker(threading.Thread):
+    """Шлёт AAC-LC (48 кГц, моно) тон 440 Гц: AUDIO_CONFIG (0x13) и AUDIO (0x12) с темпом реального времени."""
+
+    def __init__(self, conn, ffmpeg, freq):
+        super().__init__(daemon=True)
+        self.conn = conn
+        self.ffmpeg = ffmpeg
+        self.freq = freq
+        self.stop_evt = threading.Event()
+        self.frames = []
+        self.asc = b"\x11\x88"  # AAC-LC, 48000 Гц, моно (по умолчанию)
+        self.ready = threading.Event()
+        self.started_ok = False
+
+    def _prepare(self):
+        # Генерируем 20 секунд тона в ADTS и разбираем на сырые AAC-кадры (без ADTS-заголовков).
+        cmd = [
+            self.ffmpeg, "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", f"sine=frequency={self.freq}:sample_rate=48000:duration=20",
+            "-ac", "1", "-c:a", "aac", "-b:a", "64k", "-f", "adts", "pipe:1",
+        ]
+        try:
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+        except Exception as e:
+            log("audio ffmpeg не запустился:", e)
+            return False
+        data = proc.stdout or b""
+        frames = []
+        i = 0
+        asc = None
+        while i + 7 <= len(data):
+            if data[i] != 0xFF or (data[i + 1] & 0xF0) != 0xF0:
+                i += 1
+                continue
+            protection_absent = data[i + 1] & 1
+            hdr_len = 7 if protection_absent else 9
+            frame_len = ((data[i + 3] & 3) << 11) | (data[i + 4] << 3) | ((data[i + 5] >> 5) & 7)
+            if frame_len < hdr_len or i + frame_len > len(data):
+                break
+            if asc is None:
+                profile = (data[i + 2] >> 6) & 3
+                freq_idx = (data[i + 2] >> 2) & 0xF
+                chan_cfg = ((data[i + 2] & 1) << 2) | ((data[i + 3] >> 6) & 3)
+                obj = profile + 1
+                val = (obj << 11) | (freq_idx << 7) | (chan_cfg << 3)
+                asc = struct.pack(">H", val)
+            frames.append(data[i + hdr_len:i + frame_len])
+            i += frame_len
+        if not frames:
+            log("audio: не удалось получить AAC-кадры")
+            return False
+        self.frames = frames
+        self.asc = asc or b"\x11\x88"
+        return True
+
+    def stop(self):
+        self.stop_evt.set()
+        if self.is_alive():
+            self.join(timeout=1.5)
+
+    def run(self):
+        if not self._prepare():
+            return
+        # AUDIO_CONFIG: [u8 codec=1][u8 channels=1][u32 sampleRate][u16 extraLen][extradata]
+        cfg = struct.pack("<BBIH", 1, 1, 48000, len(self.asc)) + self.asc
+        self.conn.send(MSG_AUDIO_CONFIG, cfg)
+        self.started_ok = True
+        samples_per_frame = 1024
+        t0 = time.monotonic()
+        next_t = t0
+        idx = 0
+        total = len(self.frames)
+        while not self.stop_evt.is_set() and not self.conn.closed:
+            frame = self.frames[idx % total]
+            pts_us = idx * samples_per_frame * 1_000_000 // 48000
+            self.conn.send(MSG_AUDIO, bytes([0]) + struct.pack("<q", pts_us) + frame)
+            idx += 1
+            next_t += samples_per_frame / 48000.0
+            delay = next_t - time.monotonic()
+            if delay > 0:
+                if self.stop_evt.wait(delay):
+                    break
+            elif delay < -0.5:
+                next_t = time.monotonic()
+        log("audio: отправка остановлена")
+
+
 class SimConnection:
     def __init__(self, sock, args):
         self.sock = sock
@@ -234,6 +323,18 @@ class SimConnection:
         self.bitrate = args.bitrate
         self.closed = False
         self.codec = "h264"
+        self.streaming = False
+        self.paused = False
+        self.t0 = getattr(args, "start_time", None) or time.monotonic()
+        # Звук
+        self.audio_worker = None
+        self.audio_requested = False
+        self.audio_source = "mic"
+        # Питание/температура (для проверки «Экономии батареи»)
+        self.battery = args.battery
+        self.charging = args.charging
+        self.temp = args.temp
+        self.thermal = args.thermal
         # Эмуляция возможностей камеры (зум, фонарик, фокус/экспозиция)
         self.zoom_cur = 1.0
         self.zoom_min = 0.5
@@ -243,6 +344,9 @@ class SimConnection:
         self.exposure_min = -2.0
         self.exposure_max = 2.0
         self.exposure_step = 0.1
+
+    def mark_streaming(self):
+        self.streaming = True
 
     def send(self, t, payload):
         data = pack_frame(t, payload)
@@ -256,6 +360,18 @@ class SimConnection:
 
     def send_status(self, state, camera, w, h, rotation, error=None):
         streaming = state == "streaming"
+        elapsed = time.monotonic() - self.t0
+        batt = int(self.battery)
+        if getattr(self.args, "battery_recover_sec", 0) and elapsed >= self.args.battery_recover_sec:
+            batt = max(batt, 80)
+        temp = float(self.temp)
+        if getattr(self.args, "temp_recover_sec", 0) and elapsed >= self.args.temp_recover_sec:
+            temp = min(temp, 30.0)
+        thermal = self.thermal
+        if getattr(self.args, "thermal_recover_sec", 0) and elapsed >= self.args.thermal_recover_sec:
+            thermal = "none"
+        actual_source = "mic_system" if (self.audio_source == "mic_system" and not self.args.no_system_audio) else "mic"
+        audio_running = bool(self.audio_worker is not None and self.audio_worker.started_ok and not self.paused)
         obj = {
             "state": state, "camera": camera, "width": w, "height": h, "rotation": rotation,
             "zoom": round(self.zoom_cur, 2), "zoomMin": self.zoom_min, "zoomMax": self.zoom_max,
@@ -266,7 +382,17 @@ class SimConnection:
             "exposureMin": self.exposure_min if streaming else 0.0,
             "exposureMax": self.exposure_max if streaming else 0.0,
             "exposureStep": self.exposure_step if streaming else 0.0,
+            "paused": bool(self.paused),
+            "battery": batt,
+            "charging": bool(self.charging),
+            "batteryTemp": round(temp, 1),
+            "thermal": thermal,
+            "audioActive": audio_running,
+            "audioSource": actual_source,
+            "audioSupported": not getattr(self.args, "no_audio", False),
         }
+        if getattr(self.args, "no_audio", False):
+            obj["audioNote"] = "звук отключён в симуляторе"
         if error:
             obj["error"] = error
         self.send(MSG_STATUS, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
@@ -274,7 +400,25 @@ class SimConnection:
     def send_streaming(self):
         self.send_status("streaming", self.camera, self.width, self.height, 0)
 
+    def send_current_status(self):
+        if self.paused:
+            self.send_status("paused", self.camera, 0, 0, 0)
+        elif self.streaming:
+            self.send_streaming()
+
+    def periodic_loop(self):
+        while not self.closed:
+            time.sleep(1.0)
+            if self.closed:
+                break
+            try:
+                if self.paused or self.streaming:
+                    self.send_current_status()
+            except Exception:
+                break
+
     def stop_worker(self):
+        self.streaming = False
         w = self.worker
         self.worker = None
         if w is not None:
@@ -285,6 +429,20 @@ class SimConnection:
         w = StreamWorker(self, self.camera, self.width, self.height, self.fps, self.bitrate,
                          self.args.ffmpeg, self.codec, getattr(self.args, "actual_fps", 0))
         self.worker = w
+        w.start()
+
+    def stop_audio(self):
+        w = self.audio_worker
+        self.audio_worker = None
+        if w is not None:
+            w.stop()
+
+    def start_audio(self):
+        self.stop_audio()
+        if getattr(self.args, "no_audio", False):
+            return
+        w = AudioWorker(self, self.args.ffmpeg, self.args.audio_freq)
+        self.audio_worker = w
         w.start()
 
     def handle(self):
@@ -309,6 +467,7 @@ class SimConnection:
 
             self.send_status("starting", self.camera, 0, 0, 0)
             self.start_worker()
+            threading.Thread(target=self.periodic_loop, daemon=True).start()
 
             while not self.closed:
                 fr = self.reader.read_frame()
@@ -329,8 +488,11 @@ class SimConnection:
                             self.torch = False
                             self.exposure = 0.0
                             log(f"команда: переключить камеру -> {cam}")
-                            self.send_status("starting", cam, 0, 0, 0)
-                            self.start_worker()
+                            if self.paused:
+                                self.send_status("paused", cam, 0, 0, 0)
+                            else:
+                                self.send_status("starting", cam, 0, 0, 0)
+                                self.start_worker()
                     elif name == "set_zoom":
                         try:
                             z = float(cmd.get("zoom", self.zoom_cur))
@@ -365,10 +527,39 @@ class SimConnection:
                         self.exposure = round(round(ev / self.exposure_step) * self.exposure_step, 3)
                         log(f"команда: экспозиция -> {self.exposure:+.1f} EV")
                         self.send_streaming()
+                    elif name == "set_paused":
+                        new_paused = bool(cmd.get("paused", False))
+                        if new_paused != self.paused:
+                            self.paused = new_paused
+                            if self.paused:
+                                log("команда: пауза -> вкл (камера и микрофон остановлены)")
+                                self.stop_worker()
+                                self.stop_audio()
+                                self.send_status("paused", self.camera, 0, 0, 0)
+                            else:
+                                log("команда: пауза -> выкл (возобновление)")
+                                self.send_status("starting", self.camera, 0, 0, 0)
+                                self.start_worker()
+                                if self.audio_requested:
+                                    self.start_audio()
+                        else:
+                            self.send_current_status()
+                    elif name == "set_audio":
+                        enabled = bool(cmd.get("enabled", False))
+                        src = "mic_system" if cmd.get("source") == "mic_system" else "mic"
+                        self.audio_requested = enabled
+                        self.audio_source = src
+                        log(f"команда: звук -> {'вкл' if enabled else 'выкл'}, источник={src}")
+                        if enabled and not self.paused:
+                            self.start_audio()
+                        else:
+                            self.stop_audio()
+                        self.send_current_status()
         except OSError:
             pass
         finally:
             self.closed = True
+            self.stop_audio()
             self.stop_worker()
             try:
                 self.sock.close()
@@ -386,10 +577,21 @@ def main():
     ap.add_argument("--fps", type=int, default=30)
     ap.add_argument("--actual-fps", type=int, default=0, help="тест: реально генерировать N к/с (эмуляция просадки Wi-Fi)")
     ap.add_argument("--bitrate", type=int, default=6_000_000)
+    ap.add_argument("--battery", type=int, default=87, help="заряд телефона, %")
+    ap.add_argument("--charging", action="store_true", help="телефон на зарядке")
+    ap.add_argument("--temp", type=float, default=32.0, help="температура батареи, °C")
+    ap.add_argument("--thermal", default="none", help="тепловой статус: none|light|moderate|severe|critical|emergency|shutdown")
+    ap.add_argument("--battery-recover-sec", type=int, default=0, help="через N секунд заряд станет 80% (проверка восстановления)")
+    ap.add_argument("--temp-recover-sec", type=int, default=0, help="через N секунд температура станет 30 °C")
+    ap.add_argument("--thermal-recover-sec", type=int, default=0, help="через N секунд тепловой статус станет none")
+    ap.add_argument("--audio-freq", type=int, default=440, help="частота тестового тона звука, Гц")
+    ap.add_argument("--no-audio", action="store_true", help="не поддерживать звук (audioSupported=false)")
+    ap.add_argument("--no-system-audio", action="store_true", help="источник mic_system деградирует до mic")
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     default_ffmpeg = os.path.join(root, "third_party", "ffmpeg", "bin", "ffmpeg.exe")
     ap.add_argument("--ffmpeg", default=default_ffmpeg if os.path.exists(default_ffmpeg) else "ffmpeg")
     args = ap.parse_args()
+    args.start_time = time.monotonic()
 
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

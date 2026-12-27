@@ -15,6 +15,8 @@ public sealed class StreamClient : IDisposable
     public const byte MsgStatus = 0x03;
     public const byte MsgVideo = 0x10;
     public const byte MsgConfig = 0x11;
+    public const byte MsgAudio = 0x12;
+    public const byte MsgAudioConfig = 0x13;
     public const byte MsgError = 0x7F;
 
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
@@ -23,6 +25,7 @@ public sealed class StreamClient : IDisposable
     private static readonly JsonSerializerOptions HelloJsonOpts = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     private readonly VideoPipeline _pipeline;
+    private readonly AudioPipeline? _audio;
     private readonly object _sendLock = new();
 
     private TcpClient? _tcp;
@@ -44,9 +47,10 @@ public sealed class StreamClient : IDisposable
     public event Action<string>? ErrorReceived;
     public event Action<string>? Closed;
 
-    public StreamClient(VideoPipeline pipeline)
+    public StreamClient(VideoPipeline pipeline, AudioPipeline? audio = null)
     {
         _pipeline = pipeline;
+        _audio = audio;
     }
 
     public bool IsRunning => _running;
@@ -184,6 +188,35 @@ public sealed class StreamClient : IDisposable
         }
     }
 
+    /// <summary>Экономия батареи: приостановить/возобновить трансляцию на телефоне (камера и микрофон выключаются).</summary>
+    public void SendPaused(bool paused)
+    {
+        if (!_running) return;
+        try
+        {
+            SendFrame(MsgControl, JsonSerializer.SerializeToUtf8Bytes(new { cmd = "set_paused", paused }));
+        }
+        catch (Exception ex)
+        {
+            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+        }
+    }
+
+    /// <summary>Звук: включить/выключить передачу с микрофона телефона; source — "mic" или "mic_system".</summary>
+    public void SendAudio(bool enabled, string source)
+    {
+        if (!_running) return;
+        try
+        {
+            string src = source == "mic_system" ? "mic_system" : "mic";
+            SendFrame(MsgControl, JsonSerializer.SerializeToUtf8Bytes(new { cmd = "set_audio", enabled, source = src }));
+        }
+        catch (Exception ex)
+        {
+            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+        }
+    }
+
     private void SendFrame(byte type, byte[] payload)
     {
         lock (_sendLock)
@@ -234,6 +267,14 @@ public sealed class StreamClient : IDisposable
 
                     case MsgConfig:
                         _pipeline.OnCodecConfig(payload);
+                        break;
+
+                    case MsgAudioConfig:
+                        _audio?.OnAudioConfig(payload, len);
+                        break;
+
+                    case MsgAudio:
+                        if (len >= 9) _audio?.OnAudioPacket(payload, len);
                         break;
 
                     case MsgStatus:
@@ -309,6 +350,8 @@ public sealed class StreamClient : IDisposable
         try { _tcp?.Dispose(); } catch { }
         _stream = null;
         _tcp = null;
+
+        _audio?.OnStreamStopped();
     }
 
     public void Dispose() => Stop();

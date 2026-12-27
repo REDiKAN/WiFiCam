@@ -14,6 +14,9 @@ public sealed unsafe class VideoPipeline : IDisposable
     private readonly SharedFrameWriter _writer;
     private readonly OverlayRenderer _overlayRenderer = new();
     private volatile OverlaySettings _overlay = new(); // настройки оверлеев (копия, обновляется из UI)
+
+    /// <summary>Режим паузы (экономия батареи): входящие видеокадры отбрасываются, превью и камера остаются чёрными.</summary>
+    public volatile bool DropVideo;
     private readonly H264Decoder.DecodedFrameHandler _handler;
     private readonly object _frameLock = new();
 
@@ -140,7 +143,7 @@ public sealed unsafe class VideoPipeline : IDisposable
 
     public void OnVideoPacket(bool keyframe, byte[] data, int offset, int count)
     {
-        if (_disposed) return;
+        if (_disposed || DropVideo) return;
         try
         {
             if (_decoder == null)

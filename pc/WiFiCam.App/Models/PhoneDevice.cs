@@ -37,6 +37,19 @@ public sealed class StreamStatusDto
     public double? Zoom { get; set; }
     public double? ZoomMin { get; set; }
     public double? ZoomMax { get; set; }
+
+    // Питание и тепловое состояние телефона (необязательные поля STATUS; null — старый телефон).
+    public int? Battery { get; set; }         // заряд, %
+    public bool? Charging { get; set; }       // подключена ли зарядка
+    public double? BatteryTemp { get; set; }  // температура батареи, °C
+    public string? Thermal { get; set; }      // none|light|moderate|severe|critical|emergency|shutdown
+    public bool? Paused { get; set; }         // трансляция приостановлена (экономия батареи)
+
+    // Звук (необязательные поля STATUS).
+    public bool? AudioActive { get; set; }    // телефон сейчас шлёт AUDIO-пакеты
+    public string? AudioSource { get; set; }  // фактический источник: mic|mic_system
+    public bool? AudioSupported { get; set; } // есть ли разрешение/кодек для звука
+    public string? AudioNote { get; set; }    // пояснение (например, «нет разрешения на системный звук»)
 }
 
 /// <summary>Параметры, передаваемые телефону в HELLO. Codec: "h264" или "hevc".</summary>

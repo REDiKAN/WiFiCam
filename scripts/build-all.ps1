@@ -11,6 +11,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Ошибка сборки WiFiCamVirtualCam.dl
 $vcamBuild = Join-Path $root 'pc\WiFiCamVirtualCam\build'
 $vcamDll = Join-Path $vcamBuild (Get-Content (Join-Path $vcamBuild 'latest.txt')).Trim()
 Write-Host "      $vcamDll"
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'pc\WiFiCamVirtualMic\build.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'Ошибка сборки WiFiCamVirtualMic.dll' }
+$vmicBuild = Join-Path $root 'pc\WiFiCamVirtualMic\build'
+$vmicDll = Join-Path $vmicBuild (Get-Content (Join-Path $vmicBuild 'latest.txt')).Trim()
+Write-Host "      $vmicDll"
 
 Write-Host '[2/3] ПК-приложение (C#)...'
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { $env:PATH = "C:\Program Files\dotnet;$env:PATH" }
@@ -22,6 +27,7 @@ if (Test-Path $pcDist) { Remove-Item $pcDist -Recurse -Force }
 & dotnet publish (Join-Path $root 'pc\WiFiCam.App\WiFiCam.App.csproj') -c Release -r win-x64 --self-contained false -o $pcDist
 if ($LASTEXITCODE -ne 0) { throw 'Ошибка сборки WiFiCam.App' }
 Copy-Item $vcamDll (Join-Path $pcDist 'WiFiCamVirtualCam.dll') -Force
+Copy-Item $vmicDll (Join-Path $pcDist 'WiFiCamVirtualMic.dll') -Force
 
 Write-Host '[3/3] Android APK...'
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'android\build.ps1')

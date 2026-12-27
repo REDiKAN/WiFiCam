@@ -1,9 +1,19 @@
 package com.wificam
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
+import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -25,20 +35,29 @@ data class UiState(
     val width: Int = 0,
     val height: Int = 0,
     val streaming: Boolean = false,
+    val paused: Boolean = false,
     val message: String? = null,
     val permissionDenied: Boolean = false
+)
+
+private data class PowerSnapshot(
+    val level: Int,
+    val charging: Boolean,
+    val tempC: Double?,
+    val thermal: String
 )
 
 /**
  * Сетевая часть приложения:
  *  - UDP 45890: отвечает на запросы поиска (WIFICAM_DISCOVER_V1) оффером с именем и портом;
- *  - TCP 45891: принимает ПК, читает HELLO/команды, шлёт статусы, H.264-конфиг и видео.
+ *  - TCP 45891: принимает ПК, читает HELLO/команды, шлёт статусы, видео, звук.
  */
 class StreamServer(
     private val context: Context,
     private val host: Handler,
     private val onState: (UiState) -> Unit,
-    private val displayRotationDegrees: () -> Int
+    private val displayRotationDegrees: () -> Int,
+    private val requestProjection: (() -> Unit)? = null
 ) {
     companion object {
         const val DISCOVERY_PORT = 45890
@@ -50,6 +69,9 @@ class StreamServer(
         private const val MSG_STATUS = 0x03
         private const val MSG_VIDEO = 0x10
         private const val MSG_CONFIG = 0x11
+        private const val MSG_AUDIO = 0x12
+        private const val MSG_AUDIO_CONFIG = 0x13
+        private const val TAG = "WiFiCamServer"
     }
 
     private val running = AtomicBoolean(false)
@@ -102,6 +124,12 @@ class StreamServer(
         try { discoverySocket?.close() } catch (_: Exception) {}
         try { serverSocket?.close() } catch (_: Exception) {}
         activeConnection?.shutdown()
+        AudioProjectionService.stop(context)
+    }
+
+    /** Результат запроса разрешения MediaProjection (из MainActivity.onActivityResult). */
+    fun onMediaProjectionResult(resultCode: Int, data: Intent?) {
+        activeConnection?.onProjectionResult(resultCode, data)
     }
 
     private fun updateState(transform: (UiState) -> UiState) {
@@ -171,6 +199,7 @@ class StreamServer(
         private val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
         private val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
         private val writeLock = Any()
+        private val audioLock = Any()
 
         @Volatile
         private var closed = false
@@ -196,6 +225,31 @@ class StreamServer(
 
         @Volatile
         private var streamRotation = 0
+
+        // Экономия батареи: пауза камеры по команде ПК
+        @Volatile
+        private var paused = false
+
+        // Звук
+        @Volatile
+        private var audioRequestedEnabled = false
+
+        @Volatile
+        private var audioRequestedSource = "mic"
+
+        @Volatile
+        private var audioActive = false
+
+        @Volatile
+        private var audioActualSource = "mic"
+
+        @Volatile
+        private var audioNote: String? = null
+
+        private var audioStreamer: AudioStreamer? = null
+        private var audioGen = 0
+        private var mediaProjection: MediaProjection? = null
+        private var awaitingProjection = false
 
         // Зум
         @Volatile
@@ -246,6 +300,7 @@ class StreamServer(
 
             updateState { UiState(connected = true, pcName = pcAddress, camera = selectedCamera, streaming = false) }
             startPipeline(resetZoom = true) // новое подключение — зум 1×
+            startPeriodicStatus()
 
             while (!closed && running.get()) {
                 val frame = readFrame() ?: break
@@ -257,9 +312,16 @@ class StreamServer(
                                 val cam = if (cmd.optString("camera") == "back") "back" else "front"
                                 if (cam != selectedCamera) {
                                     selectedCamera = cam
-                                    updateState { it.copy(camera = selectedCamera, streaming = false) }
                                     // смена стороны камеры — зум сбрасывается на 1×
-                                    startPipeline(resetZoom = true)
+                                    zoom = 1.0
+                                    zoomMin = 1.0
+                                    zoomMax = 8.0
+                                    updateState { it.copy(camera = selectedCamera, streaming = false) }
+                                    if (paused) {
+                                        sendStatus("paused", selectedCamera, 0, 0, 0)
+                                    } else {
+                                        startPipeline(resetZoom = true)
+                                    }
                                 }
                             }
 
@@ -289,6 +351,13 @@ class StreamServer(
                                 val ev = cmd.optDouble("ev", Double.NaN)
                                 if (ev.isFinite()) encoder?.setExposure(ev)
                             }
+
+                            "set_paused" -> handlePause(cmd.optBoolean("paused", false))
+
+                            "set_audio" -> handleSetAudio(
+                                cmd.optBoolean("enabled", false),
+                                cmd.optString("source", "mic")
+                            )
                             // неизвестные команды игнорируем
                         }
                     } catch (_: Exception) {
@@ -305,10 +374,31 @@ class StreamServer(
 
         fun closeQuietly() {
             closed = true
+            stopAllAudio()
             stopPipeline()
             try { input.close() } catch (_: Exception) {}
             try { output.close() } catch (_: Exception) {}
             try { socket.close() } catch (_: Exception) {}
+        }
+
+        // ------------------------------------------------------------ статус и питание
+
+        private fun startPeriodicStatus() {
+            thread(name = "WiFiCamStatus", isDaemon = true) {
+                while (!closed && running.get()) {
+                    try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
+                    if (closed || !running.get()) break
+                    try {
+                        if (paused) {
+                            sendStatus("paused", selectedCamera, 0, 0, 0)
+                        } else if (streamingNow) {
+                            sendStreamingStatus()
+                        }
+                    } catch (_: Exception) {
+                        // соединение закрывается
+                    }
+                }
+            }
         }
 
         /** Отправляет STATUS streaming с текущим сохранённым состоянием (если трансляция идёт). */
@@ -316,6 +406,276 @@ class StreamServer(
             if (!streamingNow) return
             sendStatus("streaming", streamCamera, streamWidth, streamHeight, streamRotation, controls = controlsState)
         }
+
+        private fun sendCurrentStatus() {
+            if (closed) return
+            try {
+                if (paused) {
+                    sendStatus("paused", selectedCamera, 0, 0, 0)
+                } else if (streamingNow) {
+                    sendStreamingStatus()
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        private fun readPowerSnapshot(): PowerSnapshot {
+            var level = -1
+            var charging = false
+            try {
+                val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                if (bm != null) {
+                    level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                    charging = bm.isCharging
+                }
+            } catch (_: Exception) {
+            }
+            var temp: Double? = null
+            try {
+                val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                val t = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
+                if (t != Int.MIN_VALUE) temp = t / 10.0
+            } catch (_: Exception) {
+            }
+            val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                    when (pm.currentThermalStatus) {
+                        PowerManager.THERMAL_STATUS_LIGHT -> "light"
+                        PowerManager.THERMAL_STATUS_MODERATE -> "moderate"
+                        PowerManager.THERMAL_STATUS_SEVERE -> "severe"
+                        PowerManager.THERMAL_STATUS_CRITICAL -> "critical"
+                        PowerManager.THERMAL_STATUS_EMERGENCY -> "emergency"
+                        PowerManager.THERMAL_STATUS_SHUTDOWN -> "shutdown"
+                        else -> "none"
+                    }
+                } catch (_: Exception) {
+                    "none"
+                }
+            } else {
+                "none"
+            }
+            return PowerSnapshot(level, charging, temp, thermal)
+        }
+
+        // ------------------------------------------------------------ пауза (экономия батареи)
+
+        private fun handlePause(pausedNew: Boolean) {
+            if (closed) return
+            if (pausedNew == paused) {
+                sendCurrentStatus()
+                return
+            }
+            paused = pausedNew
+            if (paused) {
+                stopPipeline()
+                streamingNow = false
+                startDesiredAudio() // при paused=true звук выключается
+                updateState {
+                    it.copy(
+                        camera = selectedCamera,
+                        streaming = false,
+                        paused = true,
+                        message = "Пауза (экономия батареи)"
+                    )
+                }
+                sendStatus("paused", selectedCamera, 0, 0, 0)
+            } else {
+                updateState { it.copy(paused = false, streaming = false, message = null) }
+                startPipeline(resetZoom = false)
+                startDesiredAudio()
+            }
+        }
+
+        // ------------------------------------------------------------ звук
+
+        private fun handleSetAudio(enabled: Boolean, sourceRaw: String) {
+            val src = if (sourceRaw == "mic_system") "mic_system" else "mic"
+            synchronized(audioLock) {
+                audioRequestedEnabled = enabled
+                audioRequestedSource = src
+            }
+            Log.d(TAG, "set_audio enabled=$enabled source=$src paused=$paused")
+            startDesiredAudio()
+            sendCurrentStatus()
+        }
+
+        private fun audioSupportedNow(): Boolean = try {
+            context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        } catch (_: Exception) {
+            false
+        }
+
+        private fun startDesiredAudio() {
+            var needRequest = false
+            synchronized(audioLock) {
+                val gen = ++audioGen
+                stopAudioStreamerLocked()
+                audioNote = null
+                awaitingProjection = false
+                if (!audioRequestedEnabled || paused) {
+                    stopProjectionLocked()
+                    audioActive = false
+                    audioActualSource = "mic"
+                } else if (audioRequestedSource != "mic_system") {
+                    stopProjectionLocked()
+                    startAudioStreamerLocked("mic", null, gen)
+                } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    stopProjectionLocked()
+                    audioNote = "системный звук не поддерживается (Android < 10) — только микрофон"
+                    startAudioStreamerLocked("mic", null, gen)
+                } else if (mediaProjection == null) {
+                    // пока ждём разрешение на системный звук — шлём микрофон
+                    startAudioStreamerLocked("mic", null, gen)
+                    audioNote = "запрос доступа к системному звуку на телефоне…"
+                    awaitingProjection = true
+                    needRequest = true
+                } else {
+                    startAudioStreamerLocked("mic_system", mediaProjection, gen)
+                }
+            }
+            if (needRequest) {
+                val cb = requestProjection
+                if (cb == null) {
+                    synchronized(audioLock) {
+                        awaitingProjection = false
+                        audioNote = "нет доступа к запросу системного звука — только микрофон"
+                    }
+                } else {
+                    cb()
+                }
+                updateAudioUiState()
+                sendCurrentStatus()
+            }
+        }
+
+        private fun startAudioStreamerLocked(src: String, projection: MediaProjection?, gen: Int) {
+            val callbacks = object : AudioStreamer.Callbacks {
+                override fun onConfig(extradata: ByteArray, sampleRate: Int, channels: Int) {
+                    if (closed || gen != audioGen) return
+                    val payload = ByteArray(8 + extradata.size)
+                    payload[0] = 1 // AAC-LC
+                    payload[1] = channels.coerceIn(1, 2).toByte()
+                    payload[2] = (sampleRate and 0xFF).toByte()
+                    payload[3] = ((sampleRate ushr 8) and 0xFF).toByte()
+                    payload[4] = ((sampleRate ushr 16) and 0xFF).toByte()
+                    payload[5] = ((sampleRate ushr 24) and 0xFF).toByte()
+                    payload[6] = (extradata.size and 0xFF).toByte()
+                    payload[7] = ((extradata.size ushr 8) and 0xFF).toByte()
+                    System.arraycopy(extradata, 0, payload, 8, extradata.size)
+                    send(MSG_AUDIO_CONFIG, payload)
+                }
+
+                override fun onFrame(data: ByteArray, ptsUs: Long) {
+                    if (closed || gen != audioGen) return
+                    val payload = ByteArray(9 + data.size)
+                    payload[0] = 0
+                    var v = ptsUs
+                    for (i in 1..8) {
+                        payload[i] = (v and 0xFF).toByte()
+                        v = v ushr 8
+                    }
+                    System.arraycopy(data, 0, payload, 9, data.size)
+                    send(MSG_AUDIO, payload)
+                }
+
+                override fun onState(active: Boolean, actualSource: String, note: String?) {
+                    if (closed || gen != audioGen) return
+                    audioActive = active
+                    audioActualSource = actualSource
+                    audioNote = when {
+                        note != null -> note
+                        active -> null
+                        else -> "звук недоступен"
+                    }
+                    updateAudioUiState()
+                    sendCurrentStatus()
+                }
+            }
+            val s = AudioStreamer(context, src, projection, callbacks)
+            audioStreamer = s
+            audioActive = false
+            audioActualSource = if (src == "mic_system") "mic_system" else "mic"
+            s.start()
+        }
+
+        private fun stopAudioStreamerLocked() {
+            val s = audioStreamer
+            audioStreamer = null
+            audioActive = false
+            if (s != null) {
+                try { s.stop() } catch (_: Exception) {}
+            }
+        }
+
+        private fun stopProjectionLocked() {
+            val mp = mediaProjection
+            mediaProjection = null
+            awaitingProjection = false
+            if (mp != null) {
+                try { mp.stop() } catch (_: Exception) {}
+            }
+            AudioProjectionService.stop(context)
+        }
+
+        private fun stopAllAudio() {
+            synchronized(audioLock) {
+                audioGen++
+                audioRequestedEnabled = false
+                stopAudioStreamerLocked()
+                stopProjectionLocked()
+                audioNote = null
+            }
+        }
+
+        private fun updateAudioUiState() {
+            // В UI телефона звук не отображается статусом; при необходимости сюда можно добавить индикацию.
+        }
+
+        fun onProjectionResult(resultCode: Int, data: Intent?) {
+            if (closed) return
+            synchronized(audioLock) {
+                awaitingProjection = false
+                if (paused || !audioRequestedEnabled || audioRequestedSource != "mic_system") {
+                    // разрешение больше не нужно
+                    stopProjectionLocked()
+                    return
+                }
+                if (resultCode != Activity.RESULT_OK || data == null) {
+                    stopProjectionLocked()
+                    audioNote = "нет разрешения на системный звук — только микрофон"
+                    return
+                }
+                try {
+                    AudioProjectionService.start(context)
+                    val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                    val mp = mpm.getMediaProjection(resultCode, data)
+                    if (mp == null) throw IllegalStateException("MediaProjection не создан")
+                    stopAudioStreamerLocked()
+                    mediaProjection = mp
+                    audioNote = null
+                    val gen = ++audioGen
+                    startAudioStreamerLocked("mic_system", mp, gen)
+                    if (!audioActive) {
+                        // не удалось запустить захват с системным звуком — откатываемся на микрофон
+                        stopAudioStreamerLocked()
+                        stopProjectionLocked()
+                        audioNote = "не удалось включить системный звук — только микрофон"
+                        val gen2 = ++audioGen
+                        startAudioStreamerLocked("mic", null, gen2)
+                    }
+                } catch (e: Exception) {
+                    stopAudioStreamerLocked()
+                    stopProjectionLocked()
+                    audioNote = "не удалось включить системный звук: ${e.message} — только микрофон"
+                    val gen = ++audioGen
+                    startAudioStreamerLocked("mic", null, gen)
+                }
+            }
+            sendCurrentStatus()
+        }
+
+        // ------------------------------------------------------------ камера
 
         private fun startPipeline(resetZoom: Boolean = false) {
             stopPipeline()
@@ -377,6 +737,7 @@ class StreamServer(
                             width = width,
                             height = height,
                             streaming = true,
+                            paused = false,
                             message = null
                         )
                     }
@@ -490,6 +851,7 @@ class StreamServer(
             error: String? = null,
             controls: CameraControls = CameraControls()
         ) {
+            val power = readPowerSnapshot()
             val json = JSONObject()
                 .put("state", state)
                 .put("camera", camera)
@@ -506,6 +868,15 @@ class StreamServer(
                 .put("exposureMin", controls.exposureMin)
                 .put("exposureMax", controls.exposureMax)
                 .put("exposureStep", controls.exposureStep)
+                .put("paused", paused)
+                .put("audioActive", audioActive && !paused)
+                .put("audioSource", audioActualSource)
+                .put("audioSupported", audioSupportedNow())
+            if (power.level in 0..100) json.put("battery", power.level)
+            json.put("charging", power.charging)
+            power.tempC?.let { if (it.isFinite()) json.put("batteryTemp", round2(it)) }
+            json.put("thermal", power.thermal)
+            audioNote?.let { json.put("audioNote", it) }
             if (error != null) json.put("error", error)
             send(MSG_STATUS, json.toString().toByteArray(Charsets.UTF_8))
         }

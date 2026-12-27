@@ -2,7 +2,10 @@ package com.wificam
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -27,10 +30,15 @@ class MainActivity : Activity() {
         tvStatus = findViewById(R.id.tvStatus)
         tvDetails = findViewById(R.id.tvDetails)
 
-        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            startServer()
+        val needCamera = checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
+        val needAudio = checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        if (needCamera || needAudio) {
+            requestPermissions(
+                arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO),
+                REQUEST_CAMERA
+            )
         } else {
-            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQUEST_CAMERA)
+            startServer()
         }
     }
 
@@ -41,7 +49,9 @@ class MainActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != REQUEST_CAMERA) return
-        if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+        val cameraGranted = grantResults.isNotEmpty() && permissions[0] == Manifest.permission.CAMERA &&
+            grantResults[0] == PackageManager.PERMISSION_GRANTED
+        if (cameraGranted) {
             startServer()
         } else {
             renderState(UiState(permissionDenied = true))
@@ -50,9 +60,32 @@ class MainActivity : Activity() {
 
     private fun startServer() {
         if (server != null) return
-        val s = StreamServer(applicationContext, mainHandler, ::renderState, ::displayRotationDegrees)
+        val s = StreamServer(
+            applicationContext, mainHandler, ::renderState, ::displayRotationDegrees, ::requestProjection
+        )
         server = s
         s.start()
+    }
+
+    /** Запрос разрешения Android на захват системного звука (источник «микрофон + системный звук»). */
+    private fun requestProjection() {
+        try {
+            // На Android 14+ перед getMediaProjection уже должен работать foreground-service типа mediaProjection.
+            AudioProjectionService.start(applicationContext)
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            @Suppress("DEPRECATION")
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQUEST_PROJECTION)
+        } catch (_: Exception) {
+            server?.onMediaProjectionResult(RESULT_CANCELED, null)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_PROJECTION) {
+            server?.onMediaProjectionResult(resultCode, data)
+        }
     }
 
     private fun displayRotationDegrees(): Int {
@@ -83,14 +116,18 @@ class MainActivity : Activity() {
             s.streaming -> {
                 tvStatus.text = "Трансляция"
                 tvStatus.setTextColor(0xFF3FD18A.toInt())
-                tvDetails.text = "Камера: $camRu · ${s.width}×${s.height} · 30 к/с\nПК: ${s.pcName ?: "—"}"
+                tvDetails.text = "Камера: $camRu · ${s.width}×${s.height}\nПК: ${s.pcName ?: "—"}"
             }
 
             s.connected -> {
-                tvStatus.text = "Подключено к ПК"
+                tvStatus.text = if (s.paused) "Пауза (экономия батареи)" else "Подключено к ПК"
                 tvStatus.setTextColor(0xFFF0B43C.toInt())
                 val extra = s.message?.let { "\n$it" } ?: ""
-                tvDetails.text = "Камера: $camRu · запуск…\nПК: ${s.pcName ?: "—"}$extra"
+                tvDetails.text = if (s.paused) {
+                    "ПК: ${s.pcName ?: "—"}$extra"
+                } else {
+                    "Камера: $camRu · запуск…\nПК: ${s.pcName ?: "—"}$extra"
+                }
             }
 
             else -> {
@@ -105,10 +142,12 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         server?.stop()
         server = null
+        AudioProjectionService.stop(applicationContext)
         super.onDestroy()
     }
 
     companion object {
         private const val REQUEST_CAMERA = 100
+        private const val REQUEST_PROJECTION = 101
     }
 }

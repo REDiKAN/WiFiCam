@@ -73,6 +73,7 @@ public partial class MainWindow : Window
 
         _pipeline.Mirror = _settings.MirrorFor(_selectedCamera);
         _pipeline.SetOverlaySettings(_settings.Overlay);
+        _audio.SetMuted(!_settings.AudioEnabled || _settings.MicMuted);
         InitRotationUi();
 
         _previewBitmap = new WriteableBitmap(PreviewWidth, PreviewHeight, 96, 96, PixelFormats.Bgra32, null);
@@ -95,6 +96,7 @@ public partial class MainWindow : Window
         InitShutter();
         BtnMirror.IsChecked = _pipeline.Mirror;
         Housekeeping();
+        if (_settings.AutoUpdate) _ = CheckUpdatesAsync();
 
         Closing += MainWindow_Closing;
     }
@@ -251,18 +253,20 @@ public partial class MainWindow : Window
         _activeCamera = _selectedCamera;
         _helloCamera = _selectedCamera;
 
-        var (w, h, fps, bitrate) = _settings.GetVideoParams();
-        var hello = new HelloConfig(w, h, fps, bitrate, _selectedCamera, _settings.Codec);
+        var (w, h, fps, bitrate, codec) = GetEffectiveVideoConfig();
+        _sessionReducedConfig = _powerMode == PowerMode.Reduced;
+        var hello = new HelloConfig(w, h, fps, bitrate, _selectedCamera, codec);
         ResetStreamStats(bitrate, fps);
         _streamingSinceUtc = DateTime.MaxValue;
-        Log.Write($"StartConnect {phone.Name} {phone.Ip}:{phone.Port} hello={w}x{h}@{fps} cam={_selectedCamera} codec={_settings.Codec} bitrate={bitrate} adaptive={_settings.AdaptiveBitrate}");
-        var client = new StreamClient(_pipeline);
+        Log.Write($"StartConnect {phone.Name} {phone.Ip}:{phone.Port} hello={w}x{h}@{fps} cam={_selectedCamera} codec={codec} bitrate={bitrate} adaptive={_settings.AdaptiveBitrate} power={_powerMode}");
+        var client = new StreamClient(_pipeline, _audio);
         _client = client;
 
         client.PhoneStatus += st => Dispatcher.InvokeAsync(() => OnPhoneStatus(client, st));
         client.ErrorReceived += msg => Dispatcher.InvokeAsync(() => OnClientError(client, msg));
         client.Closed += reason => Dispatcher.InvokeAsync(() => OnClientClosed(client, reason));
 
+        _pipeline.DropVideo = _powerMode == PowerMode.Paused;
         _pipeline.Clear();
         _lastRenderedFrameId = -1;
         RefreshStatus();
@@ -317,6 +321,9 @@ public partial class MainWindow : Window
         if (_helloCamera != _selectedCamera)
             client.SendCamera(_selectedCamera);
 
+        ApplyAudioSettingsToClient(client);
+        if (_powerMode == PowerMode.Paused) client.SendPaused(true);
+
         RefreshStatus();
         UpdateButtons();
     }
@@ -337,10 +344,18 @@ public partial class MainWindow : Window
             if (!_streaming) _streamingSinceUtc = DateTime.UtcNow;
             _streaming = true;
             _lastError = null;
+            _pausedByPhone = false;
         }
         else if (st.State == "starting")
         {
             _streaming = false;
+            _pausedByPhone = false;
+        }
+        else if (st.State == "paused")
+        {
+            _streaming = false;
+            _pausedByPhone = true;
+            _lastError = null;
         }
         else if (st.State == "error")
         {
@@ -350,6 +365,8 @@ public partial class MainWindow : Window
         ApplyTorchStatus(st);
         ApplyFocusExposureStatus(st);
         OnZoomStatus(st);
+        StorePhonePowerStatus(st);
+        EvaluatePowerPolicy();
         RefreshStatus();
     }
 
@@ -369,6 +386,9 @@ public partial class MainWindow : Window
         bool wasConnected = _connected;
         _connected = false;
         _streaming = false;
+        _pausedByPhone = false;
+        _sessionReducedConfig = false;
+        ClearPhoneStatusInfo();
         ResetFocusExposure();
         _lastAttemptUtc = DateTime.UtcNow;
         if (wasConnected || _lastError == null) _lastError = reason;
@@ -416,6 +436,7 @@ public partial class MainWindow : Window
         string overlay;
         string detail;
         Brush dot;
+        bool noticeInDetail = false;
 
         if (_wantConnected)
         {
@@ -428,12 +449,22 @@ public partial class MainWindow : Window
                 dot = DotYellow;
                 detail = $"Подключение к «{name}»…";
             }
+            else if (_connected && (_powerMode == PowerMode.Paused || _pausedByPhone))
+            {
+                overlay = "Пауза (экономия батареи)";
+                dot = DotYellow;
+                detail = string.IsNullOrEmpty(_powerNotice)
+                    ? "Трансляция приостановлена настройками экономии батареи."
+                    : $"{_powerNotice} — трансляция приостановлена.";
+                noticeInDetail = true;
+            }
             else if (_connected && _streaming)
             {
                 overlay = "Трансляция";
                 dot = DotGreen;
                 string cam = _activeCamera == "back" ? "основная" : "фронтальная";
                 detail = $"Камера: {cam} · {_pipeline.Width}×{_pipeline.Height} · {_pipeline.Fps} к/с";
+                if (_powerMode == PowerMode.Reduced) detail += " · экономия батареи";
             }
             else if (_connected)
             {
@@ -466,6 +497,9 @@ public partial class MainWindow : Window
                 ? "Запустите приложение WiFiCam на телефоне в той же Wi-Fi сети — телефон появится в списке."
                 : "Выберите телефон из списка и нажмите «Подключиться».";
         }
+
+        if (!noticeInDetail && !string.IsNullOrEmpty(_powerNotice))
+            detail = detail.TrimEnd('.') + " · ⚠ " + _powerNotice;
 
         if (StatusOverlayText.Text != overlay) StatusOverlayText.Text = overlay;
         if (StatusDetailText.Text != detail) StatusDetailText.Text = detail;
@@ -639,6 +673,7 @@ public partial class MainWindow : Window
             _connected = false;
             _streaming = false;
             _lastError = null;
+            ResetPowerState();
             ResetFocusExposure();
             _pipeline.Clear();
             _lastRenderedFrameId = -1;
@@ -648,6 +683,7 @@ public partial class MainWindow : Window
 
         if (PhonesList.SelectedItem is PhoneDevice p)
         {
+            ResetPowerState();
             _targetId = p.Id;
             _targetName = p.Name;
             _wantConnected = true;
@@ -711,6 +747,7 @@ public partial class MainWindow : Window
         CloseClientQuietly();
         UninitShutter();
         try { _pipeline.Dispose(); } catch { }
+        try { _audio.Dispose(); } catch { }
         UninitTray();
     }
 }

@@ -1,7 +1,7 @@
 ﻿# Собирает релизные артефакты в dist\release:
 #   WiFiCam-<Version>-win-x64.zip  — ПК-приложение (self-contained, не требует установленного .NET) + установщик
 #   WiFiCam-<Version>-android.apk  — подписанный release APK (нужен android\keystore.properties)
-param([string]$Version = '1.3.0')
+param([string]$Version = '1.4.0')
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -11,11 +11,15 @@ $stage = Join-Path $rel "stage\WiFiCam-$Version-win-x64"
 $pcOut = Join-Path $rel 'pc'
 New-Item -ItemType Directory -Force -Path $rel, $outDir | Out-Null
 
-Write-Host '[1/4] Виртуальная камера (C++)...'
+Write-Host '[1/4] Фильтры DirectShow (C++): виртуальная камера и виртуальный микрофон...'
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'pc\WiFiCamVirtualCam\build.ps1')
 if ($LASTEXITCODE -ne 0) { throw 'Ошибка сборки WiFiCamVirtualCam.dll' }
 $vcamBuild = Join-Path $root 'pc\WiFiCamVirtualCam\build'
 $vcamDll = Join-Path $vcamBuild (Get-Content (Join-Path $vcamBuild 'latest.txt')).Trim()
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'pc\WiFiCamVirtualMic\build.ps1')
+if ($LASTEXITCODE -ne 0) { throw 'Ошибка сборки WiFiCamVirtualMic.dll' }
+$vmicBuild = Join-Path $root 'pc\WiFiCamVirtualMic\build'
+$vmicDll = Join-Path $vmicBuild (Get-Content (Join-Path $vmicBuild 'latest.txt')).Trim()
 
 Write-Host '[2/4] ПК-приложение (self-contained win-x64)...'
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { $env:PATH = "C:\Program Files\dotnet;$env:PATH" }
@@ -33,6 +37,7 @@ Get-ChildItem $pcOut | Where-Object { $_.Name -notlike '*.pdb' } | ForEach-Objec
     Copy-Item $_.FullName (Join-Path $stage $_.Name) -Recurse -Force
 }
 Copy-Item $vcamDll (Join-Path $stage 'WiFiCamVirtualCam.dll') -Force
+Copy-Item $vmicDll (Join-Path $stage 'WiFiCamVirtualMic.dll') -Force
 Copy-Item (Join-Path $root 'packaging\windows\*') $stage -Force
 Copy-Item (Join-Path $root 'LICENSE') $stage -Force
 

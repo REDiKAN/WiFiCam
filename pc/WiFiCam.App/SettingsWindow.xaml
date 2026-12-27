@@ -258,6 +258,30 @@
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="TextAlignment" Value="Right"/>
         </Style>
+
+        <Style x:Key="LevelBar" TargetType="ProgressBar">
+            <Setter Property="Height" Value="14"/>
+            <Setter Property="Minimum" Value="0"/>
+            <Setter Property="Maximum" Value="100"/>
+            <Setter Property="Foreground" Value="#3FD18A"/>
+            <Setter Property="Background" Value="#0E131B"/>
+            <Setter Property="BorderBrush" Value="#2E3646"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ProgressBar">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" ClipToBounds="True">
+                            <Grid>
+                                <Border x:Name="PART_Track"/>
+                                <Border x:Name="PART_Indicator" HorizontalAlignment="Left"
+                                        Background="{TemplateBinding Foreground}" CornerRadius="5"/>
+                            </Grid>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Grid Margin="16">
@@ -273,6 +297,14 @@
                           Click="TabGeneral_Click"/>
             <ToggleButton x:Name="TabOverlay" Content="Оверлеи" Style="{StaticResource TabToggle}"
                           Margin="8,0,0,0" Click="TabOverlay_Click"/>
+            <ToggleButton x:Name="TabPower" Content="Экономия батареи" Style="{StaticResource TabToggle}"
+                          Margin="8,0,0,0" Click="TabPower_Click"/>
+            <ToggleButton x:Name="TabSound" Content="Звук" Style="{StaticResource TabToggle}"
+                          Margin="8,0,0,0" Click="TabSound_Click"/>
+            <ToggleButton x:Name="TabUpdates" Content="Обновления" Style="{StaticResource TabToggle}"
+                          Margin="8,0,0,0" Click="TabUpdates_Click"/>
+            <ToggleButton x:Name="TabLocale" Content="Локализация" Style="{StaticResource TabToggle}"
+                          Margin="8,0,0,0" Click="TabLocale_Click"/>
         </StackPanel>
 
         <Grid Grid.Row="1">
@@ -604,6 +636,190 @@
                                Text="Координаты X/Y — положение элемента в процентах от ширины/высоты кадра (0% — левый/верхний край)."/>
                 </StackPanel>
             </Grid>
+
+            <!-- ============================ Вкладка «Экономия батареи» ============================ -->
+            <ScrollViewer x:Name="PowerPanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel MaxWidth="780" HorizontalAlignment="Left">
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="ЭКОНОМИЯ БАТАРЕИ И ЗАЩИТА ОТ ПЕРЕГРЕВА" Style="{StaticResource SectionTitle}"/>
+                            <CheckBox x:Name="PowerEnabledCheck" Content="Реагировать на низкий заряд и перегрев телефона"
+                                      Style="{StaticResource DarkCheck}" Margin="0,2,0,0" Click="Power_Changed"/>
+                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                                       Margin="0,8,0,0" LineHeight="16"
+                                       Text="Телефон сообщает заряд, зарядку, температуру батареи и тепловой статус Android (нужна версия приложения на телефоне 1.4.0). Действия выполняются на ПК автоматически; когда заряд и температура восстановятся, обычный режим вернётся сам."/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="НИЗКИЙ ЗАРЯД БАТАРЕИ" Style="{StaticResource SectionTitle}"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="56"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Порог" VerticalAlignment="Center" Foreground="#B9C3D3" FontSize="12" Margin="0,0,10,0"/>
+                                <Slider x:Name="LowBatterySlider" Grid.Column="1" Style="{StaticResource PosSlider}"
+                                        Minimum="5" Maximum="50" TickFrequency="1" Value="20" ValueChanged="Power_Changed"/>
+                                <TextBlock x:Name="LowBatteryVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="20%"/>
+                            </Grid>
+                            <TextBlock Text="Действие при низком заряде" Foreground="#B9C3D3" FontSize="12" Margin="0,10,0,6"/>
+                            <ComboBox x:Name="LowBatteryActionCombo" Style="{StaticResource DarkCombo}" SelectionChanged="Power_Changed">
+                                <ComboBoxItem Content="Только предупредить (показать предупреждение в окне)"/>
+                                <ComboBoxItem Content="Снизить качество: 720p30, H.264, 2.5 Мбит/с"/>
+                                <ComboBoxItem Content="Приостановить трансляцию (камера и микрофон выключаются)"/>
+                            </ComboBox>
+                            <CheckBox x:Name="IgnoreChargingCheck" Content="Не экономить, пока телефон заряжается"
+                                      Style="{StaticResource DarkCheck}" Margin="0,12,0,0" Click="Power_Changed"/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="ПЕРЕГРЕВ ТЕЛЕФОНА" Style="{StaticResource SectionTitle}"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="56"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Порог" VerticalAlignment="Center" Foreground="#B9C3D3" FontSize="12" Margin="0,0,10,0"/>
+                                <Slider x:Name="OverheatSlider" Grid.Column="1" Style="{StaticResource PosSlider}"
+                                        Minimum="35" Maximum="60" TickFrequency="1" Value="43" ValueChanged="Power_Changed"/>
+                                <TextBlock x:Name="OverheatVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="43 °C"/>
+                            </Grid>
+                            <TextBlock Text="Действие при перегреве" Foreground="#B9C3D3" FontSize="12" Margin="0,10,0,6"/>
+                            <ComboBox x:Name="OverheatActionCombo" Style="{StaticResource DarkCombo}" SelectionChanged="Power_Changed">
+                                <ComboBoxItem Content="Только предупредить (показать предупреждение в окне)"/>
+                                <ComboBoxItem Content="Снизить качество: 720p30, H.264, 2.5 Мбит/с"/>
+                                <ComboBoxItem Content="Приостановить трансляцию (камера и микрофон выключаются)"/>
+                            </ComboBox>
+                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                                       Margin="0,10,0,0" LineHeight="16"
+                                       Text="Перегрев определяется по температуре батареи выше порога или по тепловому статусу Android «сильный перегрев» и выше. «Снизить качество» переподключает поток в 720p30 H.264 (2.5 Мбит/с) с возвратом к вашим настройкам после восстановления. «Приостановить» выключает камеру и микрофон на телефоне (команда set_paused), соединение сохраняется."/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="СОСТОЯНИЕ ТЕЛЕФОНА СЕЙЧАС" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock x:Name="PowerMonitorText" TextWrapping="Wrap" Foreground="#E8ECF2" FontSize="13"
+                                       LineHeight="20" Text="Нет данных: телефон не подключён."/>
+                            <TextBlock x:Name="PowerModeText" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="12"
+                                       Margin="0,6,0,0" LineHeight="17" Text=""/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- ============================ Вкладка «Звук» ============================ -->
+            <ScrollViewer x:Name="SoundPanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel MaxWidth="780" HorizontalAlignment="Left">
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="ВИРТУАЛЬНЫЙ МИКРОФОН «WiFiCam Virtual Microphone»" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock TextWrapping="Wrap" Foreground="#B9C3D3" FontSize="12" LineHeight="17" Margin="0,0,0,10"
+                                       Text="Звук с микрофона телефона кодируется в AAC-LC (48 кГц, моно, 64 кбит/с), идёт по тому же TCP-соединению и отдаётся на ПК как аудио-устройство DirectShow «WiFiCam Virtual Microphone». Оно доступно DirectShow-приложениям (ffmpeg и др.)."/>
+                            <CheckBox x:Name="AudioEnabledCheck" Content="Передавать звук с телефона"
+                                      Style="{StaticResource DarkCheck}" Margin="0,0,14,0" Click="Sound_Changed"/>
+                            <TextBlock Text="Источник звука" Foreground="#B9C3D3" FontSize="12" Margin="0,10,0,6"/>
+                            <ComboBox x:Name="AudioSourceCombo" Style="{StaticResource DarkCombo}" SelectionChanged="Sound_Changed">
+                                <ComboBoxItem Content="Микрофон телефона"/>
+                                <ComboBoxItem Content="Микрофон + системный звук телефона (Android 10+, нужно разрешение на телефоне)"/>
+                            </ComboBox>
+                            <Grid Margin="0,14,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <ToggleButton x:Name="MuteToggle" Content="Mute — выключить микрофон"
+                                              Style="{StaticResource PillToggle}" MinWidth="220" Click="Sound_Changed"/>
+                                <TextBlock x:Name="AudioLevelDbText" Grid.Column="1" Text="−∞ дБ" Foreground="#E8ECF2"
+                                           FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
+                                           HorizontalAlignment="Right" TextAlignment="Right" Margin="10,0,0,0"/>
+                            </Grid>
+                            <ProgressBar x:Name="AudioLevelBar" Style="{StaticResource LevelBar}" Margin="0,10,0,0" Value="0"/>
+                            <TextBlock x:Name="AudioStatusText" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                                       Margin="0,10,0,0" LineHeight="16" Text=""/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="ГДЕ ВЫБРАТЬ МИКРОФОН" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock TextWrapping="Wrap" Foreground="#B9C3D3" FontSize="12" LineHeight="18"
+                                       Text="DirectShow-приложения (ffmpeg, OBS через DirectShow-источник и др.) видят «WiFiCam Virtual Microphone». Discord и браузеры на Chromium перечисляют только системные микрофоны Windows (WASAPI), поэтому в списке микрофонов Discord это устройство не появится без отдельного виртуального аудиодрайвера (например, VB-CABLE). Видео в Discord работает как обычно — через «WiFiCam Virtual Camera»."/>
+                            <TextBlock x:Name="MicRegistrationText" TextWrapping="Wrap" Foreground="#F0B43C" FontSize="12"
+                                       Margin="0,8,0,0" LineHeight="17" Text=""/>
+                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                                       Margin="0,8,0,0" LineHeight="16"
+                                       Text="Mute выключает микрофон на телефоне (экономия батареи) и мгновенно замолкает виртуальный микрофон на ПК. Источник «микрофон + системный звук» требует на телефоне разрешения Android на захват звука; без разрешения используется только микрофон."/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- ============================ Вкладка «Обновления» ============================ -->
+            <ScrollViewer x:Name="UpdatesPanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel MaxWidth="780" HorizontalAlignment="Left">
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="ОБНОВЛЕНИЯ" Style="{StaticResource SectionTitle}"/>
+                            <CheckBox x:Name="AutoUpdateCheck" Content="Автообновление — автоматически проверять новые версии при запуске"
+                                      Style="{StaticResource DarkCheck}" Margin="0,0,0,0" Click="AutoUpdate_Changed"/>
+                            <Grid Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="Версия программы" Foreground="{StaticResource MutedBrush}" FontSize="11.5"/>
+                                    <TextBlock x:Name="AppVersionText" Text="1.4.0" Foreground="#E8ECF2" FontSize="20"
+                                               FontWeight="SemiBold" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <Button x:Name="BtnCheckUpdates" Grid.Column="1" Content="Проверить обновления"
+                                        Style="{StaticResource PillButton}" VerticalAlignment="Center" Click="BtnCheckUpdates_Click"/>
+                            </Grid>
+                            <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" Foreground="#B9C3D3" FontSize="12.5"
+                                       Margin="0,12,0,0" LineHeight="18" Text=""/>
+                            <TextBlock x:Name="UpdateLink" TextWrapping="Wrap" Foreground="#6FA8FF" FontSize="12.5"
+                                       Margin="0,6,0,0" Cursor="Hand" Visibility="Collapsed" Text="Открыть релиз на GitHub →"
+                                       MouseLeftButtonUp="UpdateLink_Click"/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="GITHUB" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock x:Name="GitHubLink" Cursor="Hand" Foreground="#6FA8FF" FontSize="14"
+                                       Text="github.com/REDiKAN/WiFiCam" MouseLeftButtonUp="GitHubLink_Click"/>
+                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                                       Margin="0,8,0,0" LineHeight="16"
+                                       Text="Исходный код, релизы и история изменений. Автообновление проверяет последний релиз на GitHub и сообщает о новой версии; скачивание и установка выполняются из релиза (ZIP для Windows, APK для Android)."/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- ============================ Вкладка «Локализация» ============================ -->
+            <ScrollViewer x:Name="LocalePanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel MaxWidth="780" HorizontalAlignment="Left">
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="ЯЗЫК ИНТЕРФЕЙСА" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Text="Язык" Foreground="#B9C3D3" FontSize="12" Margin="0,0,0,6"/>
+                            <ComboBox x:Name="LanguageCombo" Style="{StaticResource DarkCombo}" SelectionChanged="Language_Changed">
+                                <ComboBoxItem Content="Русский"/>
+                            </ComboBox>
+                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                                       Margin="0,10,0,0" LineHeight="16"
+                                       Text="Сейчас доступен только русский язык. Выбор языка сохраняется в настройках; другие языки можно добавить позже."/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
         </Grid>
 
         <Button Grid.Row="2" x:Name="CloseBtn" Content="Закрыть" Style="{StaticResource PrimaryButton}"

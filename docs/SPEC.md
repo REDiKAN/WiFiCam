@@ -177,3 +177,69 @@ Android (Kotlin, Camera2 + MediaCodec)                    Windows 11
 - **Ограничения**: произвольное перетаскивание мышью не предусмотрено — позиция задаётся ползунками X/Y;
   своя рамка растягивается на кадр 16:9 без сохранения пропорций PNG; Main10/10-бит и видео-водяные знаки не
   поддерживаются; при отсутствии файла PNG элемент не рисуется (ошибок нет).
+
+## 9. Версия 1.4.0 — экономия батареи, звук/виртуальный микрофон, обновления, локализация (реализовано)
+
+### 9.1. Протокол (обратимо совместимые расширения)
+
+- **CONTROL (0x02, ПК→телефон)**:
+  - `{"cmd":"set_paused","paused":true|false}` — пауза/возобновление трансляции для экономии батареи: телефон
+    останавливает камеру/кодировщик и звук (микрофон/MediaProjection), TCP-соединение и STATUS сохраняются;
+  - `{"cmd":"set_audio","enabled":true|false,"source":"mic"|"mic_system"}` — включить/выключить передачу звука и
+    выбрать источник: только микрофон или микрофон + системный звук телефона.
+- **STATUS (0x03, телефон→ПК)** — новые необязательные поля (старые версии их не шлют → null):
+  `paused` (bool), `battery` (%), `charging` (bool), `batteryTemp` (°C), `thermal`
+  (`none|light|moderate|severe|critical|emergency|shutdown`), `audioActive` (bool), `audioSource` (`mic|mic_system`),
+  `audioSupported` (bool), `audioNote` (строка, например причина отката на микрофон). `state` может быть `paused`.
+  Телефон шлёт STATUS периодически (~раз в 2 с) и при изменениях, чтобы ПК видел заряд/температуру и восстановление.
+- **Новые сообщения телефон→ПК**:
+  - `0x13 AUDIO_CONFIG`: `[u8 codec=1 (AAC-LC)][u8 channels][u32 sampleRate LE][u16 extradataLen LE][AudioSpecificConfig]`;
+  - `0x12 AUDIO`: `[u8 flags=0][i64 ptsUs LE][сырой AAC-кадр]` (AAC-LC 48000 Гц, моно, 64 кбит/с).
+- **Android**: разрешения `RECORD_AUDIO`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PROJECTION`,
+  `POST_NOTIFICATIONS`; сервис `AudioProjectionService` (`foregroundServiceType="mediaProjection"`);
+  `AudioStreamer` (AudioRecord 48к моно → MediaCodec AAC-LC; для `mic_system` на Android 10+ второй AudioRecord с
+  `AudioPlaybackCaptureConfiguration` + стерео→моно + микширование с микрофоном; MediaProjection с обязательным
+  `registerCallback` и VirtualDisplay 1×1; при отказе/отсутствии разрешения — откат на `mic` с `audioNote`).
+  Питание: `BatteryManager.getIntProperty(CAPACITY)`, `isCharging`, sticky `ACTION_BATTERY_CHANGED`
+  (`EXTRA_TEMPERATURE/10`), `PowerManager.currentThermalStatus` (API 29+).
+- **ПК**: `AudioPipeline` (`AacDecoder` на FFmpeg: FLTP/FLT/S16P/S16 → моно s16le; RMS-индикатор −60..0 дБFS) →
+  `SharedAudioWriter`: `Local\WiFiCamAudio_v1`, заголовок 64 байта (`magic 'WCA1'`, 48000, 1, 16, `muted`,
+  `writePos`, `readPos`), кольцо 256 КиБ. `WiFiCamVirtualMic.dll` (CLSID `{C7A1E5B2-3F4D-4B8E-9A6C-2D5E8F1B7C4A}`,
+  категория Audio Input `{33D9A762-90C8-11d0-BD43-00A0C911CE86}`) отдаёт PCM 48000/16/1 блоками по 20 мс;
+  при `muted`/отсутствии данных — тишина; при отставании >200 мс подтягивается к 60 мс от `writePos`.
+  Mute: ПК ставит `muted=1`, сбрасывает декодер и шлёт `set_audio enabled=false`.
+
+### 9.2. Экономия батареи (ПК, `MainWindow.Power.cs`)
+
+- Настройки: `PowerSaverEnabled` (true), `LowBatteryPercent` (20; 5..50), `LowBatteryAction` (`reduce`),
+  `IgnoreCharging` (true), `OverheatTempC` (43; 35..60), `OverheatAction` (`reduce`); действия
+  `notify|reduce|pause`. Вкладка «Экономия батареи»: пороги, действия, «не экономить на зарядке», монитор
+  состояния телефона.
+- Условия: низкий заряд `battery <= порог` (если не (`IgnoreCharging` и `charging`)); перегрев
+  `batteryTemp >= порог` или `thermal` ≥ `severe`. Гистерезис восстановления: заряд ≥ порог+5 или зарядка
+  (при IgnoreCharging), температура ≤ порог−3 и тепловой статус < severe.
+- Режимы: `Paused` (если у любого активного условия действие `pause`) → `SendPaused(true)`, `DropVideo=true`,
+  `VideoPipeline.Clear()` (превью/камера чёрные, в STATUS `paused`); `Reduced` → переподключение с
+  `hello=1280x720@30, codec=h264, bitrate=2500000`; `Normal` → обычные настройки (переподключение из Reduced,
+  `SendPaused(false)` из Paused). Если условие с действием `notify` — режим не меняется, в статусе главного окна
+  и на вкладке показывается предупреждение. При смене настроек политика пересчитывается сразу; при ручном
+  отключении/смене телефона состояние сбрасывается.
+
+### 9.3. Обновления и локализация
+
+- `MainWindow.Updates.cs`: версия из версии сборки (`1.4.0`), `AutoUpdate` (true) — при запуске и при включении
+  переключателя выполняется `GET https://api.github.com/repos/REDiKAN/WiFiCam/releases/latest` (User-Agent
+  `WiFiCam/1.4.0`, таймаут 8 с), сравнение `tag_name` с текущей версией; статус «У вас последняя версия» или
+  «Доступна новая версия X» + ссылка на `html_url` (открывается в браузере). Кнопка «Проверить обновления» —
+  ручная проверка; ссылка на GitHub `https://github.com/REDiKAN/WiFiCam`. Автозагрузка/установка не выполняется.
+- Вкладка «Локализация»: `LanguageCombo` с единственным пунктом «Русский», `Language="ru"` в `settings.json`.
+
+### 9.4. Ограничения и проверка
+
+- Discord/Chromium (Edge) не перечисляют DirectShow-аудиоустройства (только WASAPI): `test/cdp_mic_test.py`
+  показывает список `audioinput` без «WiFiCam Virtual Microphone»; ffmpeg dshow захватывает устройство
+  (48000 Гц моно s16, тон 440 Гц). Для Discord нужен отдельный виртуальный аудиодрайвер.
+- Проверено на ПК с симулятором: звук/тон, Mute (тишина), источник `mic_system`, индикатор уровня;
+  `Power mode Normal→Reduced→Normal`, `Normal→Paused→Normal`, notify-only, игнорирование зарядки, thermal=severe;
+  обновления (1.4.0 — последняя), переключатель автообновления, вкладка локализации. Android: сборка debug/release,
+  логика проверена ревью, на реальном устройстве не запускалось.

@@ -4,6 +4,7 @@ build_release/
 logs/
 *.log
 pc/WiFiCamVirtualCam/build/
+pc/WiFiCamVirtualMic/build/
 pc/WiFiCam.App/bin/
 pc/WiFiCam.App/obj/
 android/.gradle/
@@ -20,6 +21,7 @@ third_party/
 # Тестовые артефакты
 test/*.avi
 test/*.mp4
+test/*.wav
 test/*.png
 test/*.h264
 test/*.log

@@ -27,6 +27,45 @@ public sealed class AppSettings
     /// <summary>Оверлеи: время/дата, имя/фамилия/должность, рамка, водяной знак, ч/б.</summary>
     public OverlaySettings Overlay { get; set; } = new();
 
+    // ------------------------------------------------------------ экономия батареи
+
+    /// <summary>Реагировать на низкий заряд и перегрев телефона (вкладка «Экономия батареи»).</summary>
+    public bool PowerSaverEnabled { get; set; } = true;
+
+    /// <summary>Порог низкого заряда батареи телефона, % (5..50).</summary>
+    public int LowBatteryPercent { get; set; } = 20;
+
+    /// <summary>Действие при низком заряде: "notify" — только предупредить, "reduce" — снизить качество, "pause" — пауза трансляции.</summary>
+    public string LowBatteryAction { get; set; } = "reduce";
+
+    /// <summary>Не реагировать на низкий заряд, пока телефон заряжается.</summary>
+    public bool IgnoreCharging { get; set; } = true;
+
+    /// <summary>Порог перегрева по температуре батареи телефона, °C (35..60).</summary>
+    public int OverheatTempC { get; set; } = 43;
+
+    /// <summary>Действие при перегреве: "notify" | "reduce" | "pause".</summary>
+    public string OverheatAction { get; set; } = "reduce";
+
+    // ------------------------------------------------------------ звук (виртуальный микрофон)
+
+    /// <summary>Передавать звук с микрофона телефона на ПК (виртуальный микрофон).</summary>
+    public bool AudioEnabled { get; set; } = true;
+
+    /// <summary>Mute: не отправлять звук в виртуальный микрофон (микрофон телефона при этом выключается).</summary>
+    public bool MicMuted { get; set; }
+
+    /// <summary>Источник звука: "mic" — микрофон телефона, "mic_system" — микрофон + системный звук телефона.</summary>
+    public string AudioSource { get; set; } = "mic";
+
+    // ------------------------------------------------------------ обновления и локализация
+
+    /// <summary>Автообновление: автоматически проверять новые версии на GitHub.</summary>
+    public bool AutoUpdate { get; set; } = true;
+
+    /// <summary>Язык интерфейса (пока только "ru").</summary>
+    public string Language { get; set; } = "ru";
+
     public string? LastPhoneId { get; set; }
     public string? LastPhoneName { get; set; }
 
@@ -37,7 +76,17 @@ public sealed class AppSettings
         if (DefaultCamera != "front" && DefaultCamera != "back") DefaultCamera = "front";
         Overlay ??= new OverlaySettings();
         Overlay.Normalize();
+
+        LowBatteryPercent = Math.Clamp(LowBatteryPercent, 5, 50);
+        OverheatTempC = Math.Clamp(OverheatTempC, 35, 60);
+        LowBatteryAction = NormalizeAction(LowBatteryAction);
+        OverheatAction = NormalizeAction(OverheatAction);
+        AudioSource = AudioSource == "mic_system" ? "mic_system" : "mic";
+        Language = "ru";
     }
+
+    private static string NormalizeAction(string? action) =>
+        action == "notify" || action == "pause" ? action : "reduce";
 
     /// <summary>Параметры потока: разрешение, FPS и базовый битрейт (H.265 экономит ~40% трафика).</summary>
     public (int Width, int Height, int Fps, int Bitrate) GetVideoParams()
