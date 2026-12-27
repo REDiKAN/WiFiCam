@@ -1,0 +1,749 @@
+//! Поток камеры: выбор объектива, запуск съёмки в кодировщик, зум, фонарик, фокус, экспозиция.
+
+use crate::encoder::{Encoder, EncoderInfo, Packet, Video};
+use crate::ffi::{CameraError, Capture, DeviceLost, Manager, Metadata, Tag};
+use ndk_sys::*;
+use std::collections::HashSet;
+use std::ffi::{CStr, CString};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use wificam_core::camera::*;
+use wificam_core::lang::Lang;
+use wificam_core::proto::{CameraSide, Codec, SIZES};
+
+/// Через сколько после тапа вернуться к непрерывному автофокусу.
+const FOCUS_HOLD: Duration = Duration::from_millis(1500);
+const PIXEL_FORMAT_PRIVATE: i32 = 0x22;
+const MIN_ZOOM_RATIO_SDK: i32 = 30;
+
+type AfMode = acamera_metadata_enum_acamera_control_af_mode;
+type AfTrigger = acamera_metadata_enum_acamera_control_af_trigger;
+type FlashMode = acamera_metadata_enum_acamera_flash_mode;
+
+#[derive(Clone, Debug)]
+pub struct Params {
+    pub side: CameraSide,
+    pub size: (i32, i32),
+    pub fps: i32,
+    pub bitrate: i32,
+    pub display_degrees: i32,
+    pub sdk: i32,
+    pub lang: Lang,
+    /// Кодек, который просит ПК.
+    pub codec: Codec,
+    pub encoders: Vec<EncoderInfo>,
+}
+
+impl Params {
+    /// Кодировщики, которые стоит попробовать: желаемый, затем H.264.
+    fn candidates(&self) -> Vec<EncoderInfo> {
+        let mut list = vec![self.codec, Codec::H264];
+        list.dedup();
+        list.iter().filter_map(|c| self.encoders.iter().find(|e| e.codec == *c)).cloned().collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Phase {
+    Starting,
+    Streaming,
+    Error(String),
+}
+
+/// Полное состояние камеры — всё, что телефон сообщает в STATUS.
+#[derive(Clone, Debug, PartialEq)]
+pub struct State {
+    pub phase: Phase,
+    pub side: CameraSide,
+    pub codec: Codec,
+    pub codecs: Vec<Codec>,
+    pub bitrate: i32,
+    /// Размеры из `SIZES` и наибольшая частота для каждого.
+    pub sizes: Vec<(u32, u32, u32)>,
+    pub size: (i32, i32),
+    pub rotation: i32,
+    pub zoom: f64,
+    pub zoom_range: (f64, f64),
+    pub torch_available: bool,
+    pub torch: bool,
+    pub focus_supported: bool,
+    pub exposure: f64,
+    pub exposure_range: (f64, f64),
+    pub exposure_step: f64,
+}
+
+impl State {
+    fn new(params: &Params) -> Self {
+        Self {
+            phase: Phase::Starting,
+            side: params.side,
+            codec: params.candidates().first().map_or(Codec::H264, |e| e.codec),
+            codecs: params.encoders.iter().map(|e| e.codec).collect(),
+            bitrate: params.bitrate,
+            sizes: Vec::new(),
+            size: (0, 0),
+            rotation: 0,
+            zoom: 1.0,
+            zoom_range: (1.0, 8.0),
+            torch_available: false,
+            torch: false,
+            focus_supported: false,
+            exposure: 0.0,
+            exposure_range: (0.0, 0.0),
+            exposure_step: 0.0,
+        }
+    }
+}
+
+pub trait Events: Send + Sync + 'static {
+    fn packet(&self, packet: Packet);
+    fn state(&self, state: &State);
+}
+
+pub enum Command {
+    Zoom(f64),
+    Torch(bool),
+    Focus(f64, f64),
+    ResetFocus,
+    Exposure(f64),
+    Bitrate(i32),
+}
+
+enum Message {
+    Command(Command),
+    Lost(DeviceLost),
+    Stop,
+}
+
+/// Работающая камера. При уничтожении останавливается и дожидается закрытия устройства.
+pub struct Camera {
+    tx: Sender<Message>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Camera {
+    pub fn start(params: Params, events: Arc<dyn Events>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let lost = forward_lost(tx.clone());
+        let thread = thread::Builder::new()
+            .name("camera".into())
+            .spawn(move || Worker::new(params, events, lost).run(rx))
+            .expect("spawn camera thread");
+        Self { tx, thread: Some(thread) }
+    }
+
+    pub fn send(&self, cmd: Command) {
+        let _ = self.tx.send(Message::Command(cmd));
+    }
+}
+
+impl Drop for Camera {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Message::Stop);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// События устройства приходят из потока NDK отдельным каналом и вливаются в общий.
+fn forward_lost(tx: Sender<Message>) -> Sender<DeviceLost> {
+    let (ltx, lrx) = mpsc::channel::<DeviceLost>();
+    thread::Builder::new()
+        .name("camera-events".into())
+        .spawn(move || {
+            for e in lrx {
+                if tx.send(Message::Lost(e)).is_err() {
+                    break;
+                }
+            }
+        })
+        .expect("spawn camera events thread");
+    ltx
+}
+
+/// Способ зума на выбранной камере.
+#[derive(Clone, Copy, PartialEq)]
+enum ZoomMode {
+    /// Телефон сам переключает объективы (Android 11+); значение — реальный минимум.
+    Ratio { min: f64, max: f64 },
+    /// Центральный кроп активного массива.
+    Crop,
+}
+
+struct Active {
+    // порядок полей важен: камера закрывается раньше кодировщика
+    capture: Capture,
+    encoder: Encoder,
+    session: usize,
+    lens: Lens,
+    zoom_mode: ZoomMode,
+    crop: Option<Rect>,
+    af_mode: Option<AfMode>,
+    af_trigger: Option<AfMode>,
+    /// Максимум областей замера: (AE, AF).
+    max_regions: (i32, i32),
+    exposure_steps: (i32, i32),
+    exposure_step: f64,
+    focus_until: Option<Instant>,
+}
+
+struct Worker {
+    params: Params,
+    events: Arc<dyn Events>,
+    lost: Sender<DeviceLost>,
+    manager: Option<Manager>,
+    lenses: Vec<Lens>,
+    failed: HashSet<String>,
+    state: State,
+    active: Option<Active>,
+    /// Камеру забрало другое приложение: когда попробовать снова.
+    retry_at: Option<Instant>,
+}
+
+const RETRY: Duration = Duration::from_secs(5);
+
+fn next_session() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn round_to(v: f64, scale: f64) -> f64 {
+    (v * scale).round() / scale
+}
+
+impl Worker {
+    fn new(params: Params, events: Arc<dyn Events>, lost: Sender<DeviceLost>) -> Self {
+        let state = State::new(&params);
+        Self {
+            params,
+            events,
+            lost,
+            manager: Manager::new(),
+            lenses: Vec::new(),
+            failed: HashSet::new(),
+            state,
+            active: None,
+            retry_at: None,
+        }
+    }
+
+    fn run(mut self, rx: Receiver<Message>) {
+        self.restart(None);
+        loop {
+            let deadline = self.active.as_ref().and_then(|a| a.focus_until).or(self.retry_at);
+            let msg = match deadline {
+                Some(t) => match rx.recv_timeout(t.saturating_duration_since(Instant::now())) {
+                    Ok(m) => m,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if self.retry_at.take().is_some() {
+                            self.restart(None);
+                            if self.active.is_none() {
+                                self.retry_at = Some(Instant::now() + RETRY);
+                            }
+                        } else {
+                            self.finish_focus();
+                        }
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                },
+                None => match rx.recv() {
+                    Ok(m) => m,
+                    Err(_) => break,
+                },
+            };
+            match msg {
+                Message::Command(c) => self.command(c),
+                Message::Lost(e) => self.device_lost(e),
+                Message::Stop => break,
+            }
+        }
+    }
+
+    fn command(&mut self, cmd: Command) {
+        let result = match cmd {
+            Command::Zoom(z) => self.set_zoom(z),
+            Command::Torch(on) => self.set_torch(on),
+            Command::Focus(x, y) => self.focus_at(x, y),
+            Command::ResetFocus => self.reset_focus(),
+            Command::Exposure(ev) => self.set_exposure(ev),
+            Command::Bitrate(bitrate) => {
+                self.params.bitrate = bitrate;
+                self.state.bitrate = bitrate;
+                if let Some(a) = &self.active {
+                    a.encoder.set_bitrate(bitrate);
+                }
+                Ok(())
+            }
+        };
+        if let Err(e) = result {
+            // поток видео важнее отдельной настройки
+            log::warn!("camera command: {e}");
+        }
+        if self.active.is_some() {
+            self.report();
+        }
+    }
+
+    fn report(&self) {
+        self.events.state(&self.state);
+    }
+
+    fn fail(&mut self, message: String) {
+        log::error!("{message}");
+        self.active = None;
+        let zoom = (self.state.zoom, self.state.zoom_range);
+        self.state = State { phase: Phase::Error(message), ..State::new(&self.params) };
+        (self.state.zoom, self.state.zoom_range) = zoom;
+        self.report();
+    }
+
+    fn device_lost(&mut self, e: DeviceLost) {
+        if self.active.as_ref().is_none_or(|a| a.session != e.session) {
+            return;
+        }
+        let lang = self.params.lang;
+        self.fail(match e.error {
+            None => lang.pick("Камера отключена", "The camera was disconnected").into(),
+            Some(code) => format!("{} ({code})", lang.pick("Ошибка камеры", "Camera error")),
+        });
+        self.retry_at = Some(Instant::now() + RETRY);
+    }
+
+    // ------------------------------------------------------------ запуск
+
+    /// Запускает съёмку, при отказе дополнительного объектива переходя на другой.
+    fn restart(&mut self, lens_id: Option<String>) {
+        self.active = None;
+        let lang = self.params.lang;
+        let zoom = (self.state.zoom, self.state.zoom_range);
+        self.state = State::new(&self.params);
+        (self.state.zoom, self.state.zoom_range) = zoom;
+        self.report();
+
+        let mut wanted = lens_id;
+        loop {
+            self.lenses = self.resolve_lenses();
+            let lens = wanted
+                .take()
+                .and_then(|id| self.lenses.iter().find(|l| l.id == id))
+                .or_else(|| lens_for_zoom(&self.lenses, self.state.zoom))
+                .cloned();
+            let Some(lens) = lens else {
+                return self.fail(lang.pick("Камера не найдена", "No camera found").into());
+            };
+            match self.open(&lens) {
+                Ok(active) => {
+                    self.active = Some(active);
+                    self.state.phase = Phase::Streaming;
+                    log::info!("streaming: {:?}", self.state);
+                    return self.report();
+                }
+                Err(e) if !lens.is_primary => {
+                    log::warn!("lens {} is unusable: {e}", lens.id);
+                    self.failed.insert(lens.id);
+                }
+                Err(e) => {
+                    let what = lang.pick("Ошибка запуска камеры", "Cannot start the camera");
+                    return self.fail(format!("{what}: {e}"));
+                }
+            }
+        }
+    }
+
+    /// Объективы нужной стороны: камеры из списка и физические камеры логических.
+    /// Основной — первая камера этой стороны (или любая, если такой нет).
+    fn resolve_lenses(&self) -> Vec<Lens> {
+        let Some(manager) = &self.manager else { return Vec::new() };
+        let want = facing_value(self.params.side);
+        let cameras: Vec<(CString, Metadata)> = manager
+            .camera_ids()
+            .into_iter()
+            .filter_map(|id| Some((id.clone(), manager.characteristics(&id).ok()?)))
+            .collect();
+        let side: Vec<&(CString, Metadata)> = match cameras.iter().any(|(_, m)| facing(m) == Some(want)) {
+            true => cameras.iter().filter(|(_, m)| facing(m) == Some(want)).collect(),
+            false => cameras.iter().take(1).collect(),
+        };
+        let Some((primary_id, primary)) = side.first() else { return Vec::new() };
+        // без фокусного расстояния считаем основной объектив единственным
+        let base = focal(primary).unwrap_or(1.0);
+
+        let mut out: Vec<Lens> = Vec::new();
+        let mut add = |id: &CStr, m: &Metadata| {
+            let id = id.to_string_lossy().into_owned();
+            let is_primary = id.as_bytes() == primary_id.as_bytes();
+            if self.failed.contains(&id) || out.iter().any(|l| l.id == id) {
+                return;
+            }
+            let factor = if is_primary { 1.0 } else { focal(m).map_or(0.0, |f| f / base) };
+            if !(factor.is_finite() && factor > 0.0) {
+                return;
+            }
+            let active_array = active_array(m);
+            let max =
+                m.f32s(Tag::ACAMERA_SCALER_AVAILABLE_MAX_DIGITAL_ZOOM).first().map_or(1.0, |&z| z as f64);
+            let max_digital = if active_array.is_some() { max.max(1.0) } else { 1.0 };
+            out.push(Lens { id, factor, max_digital, active_array, is_primary });
+        };
+        for (id, m) in &side {
+            add(id, m);
+        }
+        // Если телефон сам переключает объективы, отдельные камеры не нужны.
+        if matches!(self.ratio_range(primary), Some((min, _)) if min < 0.99) {
+            out.retain(|l| l.is_primary);
+            return out;
+        }
+        // Скрытые объективы логической камеры: с ZOOM_RATIO ими управляет сама система,
+        // а открыть их напрямую обычно нельзя.
+        for (_, m) in side.iter().filter(|(_, m)| self.ratio_range(m).is_none()) {
+            let ids = m.u8s(Tag::ACAMERA_LOGICAL_MULTI_CAMERA_PHYSICAL_IDS);
+            for id in ids.split(|&b| b == 0).filter(|id| !id.is_empty()) {
+                let Ok(id) = CString::new(id) else { continue };
+                if let Ok(m) = manager.characteristics(&id) {
+                    add(&id, &m);
+                }
+            }
+        }
+        out
+    }
+
+    fn ratio_range(&self, m: &Metadata) -> Option<(f64, f64)> {
+        if self.params.sdk < MIN_ZOOM_RATIO_SDK {
+            return None;
+        }
+        match *m.f32s(Tag::ACAMERA_CONTROL_ZOOM_RATIO_RANGE) {
+            [min, max] if min > 0.0 && max > min => Some((min as f64, max as f64)),
+            _ => None,
+        }
+    }
+
+    fn open(&mut self, lens: &Lens) -> Result<Active, String> {
+        let p = self.params.clone();
+        let manager = self.manager.as_ref().ok_or("no camera service")?;
+        let id = CString::new(lens.id.as_str()).map_err(|e| e.to_string())?;
+        let m = manager.characteristics(&id).map_err(|e| e.to_string())?;
+
+        let configs = m.i32s(Tag::ACAMERA_SCALER_AVAILABLE_STREAM_CONFIGURATIONS);
+        let sizes: Vec<(i32, i32)> = configs
+            .chunks_exact(4)
+            .filter(|c| c[0] == PIXEL_FORMAT_PRIVATE && c[3] == 0)
+            .map(|c| (c[1], c[2]))
+            .collect();
+        let fps: Vec<(i32, i32)> = m
+            .i32s(Tag::ACAMERA_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            .chunks_exact(2)
+            .map(|r| (r[0], r[1]))
+            .collect();
+        let durations = m.i64s(Tag::ACAMERA_SCALER_AVAILABLE_MIN_FRAME_DURATIONS);
+        let fps_for = |size: (i32, i32)| {
+            let entry = durations.chunks_exact(4).find(|d| {
+                d[0] == PIXEL_FORMAT_PRIVATE as i64 && (d[1], d[2]) == (size.0 as i64, size.1 as i64)
+            });
+            max_fps(entry.map(|d| d[3]), &fps)
+        };
+        self.state.sizes = SIZES
+            .into_iter()
+            .map(|(w, h)| (w as i32, h as i32))
+            .filter(|s| sizes.contains(s))
+            .map(|s| (s.0 as u32, s.1 as u32, fps_for(s) as u32))
+            .collect();
+        let size = choose_size(&sizes, p.size)
+            .ok_or(p.lang.pick("нет подходящего размера кадра", "no suitable frame size"))?;
+
+        // Зум: один основной объектив с ZOOM_RATIO либо набор объективов с кропом.
+        let zoom_mode = match self.ratio_range(&m) {
+            Some((min, max)) if self.lenses.len() == 1 => {
+                self.state.zoom_range = ratio_zoom_range(min, max);
+                ZoomMode::Ratio { min, max }
+            }
+            _ => {
+                self.state.zoom_range = zoom_range(&self.lenses);
+                ZoomMode::Crop
+            }
+        };
+        let (zmin, zmax) = self.state.zoom_range;
+        self.state.zoom = self.state.zoom.clamp(zmin, zmax);
+
+        let front = facing(&m).map_or(p.side == CameraSide::Front, |f| f == facing_value(CameraSide::Front));
+        let orientation = m.i32s(Tag::ACAMERA_SENSOR_ORIENTATION).first().copied().unwrap_or(0);
+        self.state.side = if front { CameraSide::Front } else { CameraSide::Back };
+        self.state.size = size;
+        self.state.rotation = stream_rotation(orientation, p.display_degrees, front);
+        self.state.torch_available = !front && m.u8s(Tag::ACAMERA_FLASH_INFO_AVAILABLE).first() == Some(&1);
+        self.state.torch = false;
+
+        let af_modes = m.u8s(Tag::ACAMERA_CONTROL_AF_AVAILABLE_MODES);
+        let first_af = |list: &[AfMode]| list.iter().copied().find(|a| af_modes.contains(&(a.0 as u8)));
+        let af_mode = first_af(&[
+            AfMode::ACAMERA_CONTROL_AF_MODE_CONTINUOUS_VIDEO,
+            AfMode::ACAMERA_CONTROL_AF_MODE_CONTINUOUS_PICTURE,
+            AfMode::ACAMERA_CONTROL_AF_MODE_AUTO,
+            AfMode::ACAMERA_CONTROL_AF_MODE_MACRO,
+            AfMode::ACAMERA_CONTROL_AF_MODE_EDOF,
+        ]);
+        let af_trigger =
+            first_af(&[AfMode::ACAMERA_CONTROL_AF_MODE_AUTO, AfMode::ACAMERA_CONTROL_AF_MODE_MACRO]);
+        self.state.focus_supported = af_mode.is_some();
+        let max_regions = match *m.i32s(Tag::ACAMERA_CONTROL_MAX_REGIONS) {
+            [ae, _awb, af] => (ae, af),
+            _ => (0, 0),
+        };
+
+        let step = m.rational(Tag::ACAMERA_CONTROL_AE_COMPENSATION_STEP).filter(|s| *s > 0.0);
+        let (exposure_steps, exposure_step) = match (m.i32s(Tag::ACAMERA_CONTROL_AE_COMPENSATION_RANGE), step)
+        {
+            (&[lo, hi], Some(step)) if lo < hi => ((lo, hi), step),
+            _ => ((0, 0), 0.0),
+        };
+        let ev = |steps: i32| round_to(steps as f64 * exposure_step, 1000.0);
+        self.state.exposure = 0.0;
+        self.state.exposure_range = (ev(exposure_steps.0), ev(exposure_steps.1));
+        self.state.exposure_step = round_to(exposure_step, 1000.0);
+
+        let has_ois = m
+            .u8s(Tag::ACAMERA_LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+            .contains(&(acamera_metadata_enum_acamera_lens_optical_stabilization_mode::ACAMERA_LENS_OPTICAL_STABILIZATION_MODE_ON.0 as u8));
+
+        let session = next_session();
+        let device = manager.open(&id, session, self.lost.clone()).map_err(|e| e.to_string())?;
+        // не каждый кодировщик справляется с большим кадром — тогда 1080p
+        let mut attempts = vec![size];
+        attempts.extend(choose_size(&sizes, (1920, 1080)).filter(|s| *s != size));
+        let mut last = String::new();
+        let mut started = None;
+        for size in attempts {
+            let rate = p.fps.min(fps_for(size));
+            let range = choose_fps_range(&fps, rate);
+            let video =
+                Video { size, fps: rate, bitrate: p.bitrate, drop_extra: range.is_some_and(|r| r.1 > rate) };
+            let events = self.events.clone();
+            self.state.size = size;
+            // ПК должен узнать кодек раньше, чем получит первые данные
+            let on_codec = |codec| {
+                if self.state.codec != codec {
+                    self.state.codec = codec;
+                    self.events.state(&self.state);
+                }
+            };
+            match Encoder::start(&p.candidates(), &video, on_codec, move |pkt| events.packet(pkt)) {
+                Ok((encoder, window)) => {
+                    log::info!("{video:?} {range:?}");
+                    started = Some((encoder, window, range));
+                    break;
+                }
+                Err(e) => last = e,
+            }
+        }
+        let (encoder, window, fps_range) = started.ok_or(last)?;
+
+        let configure = || -> Result<Active, CameraError> {
+            let mut c = Capture::new(device, window)?;
+            c.set_u8(
+                Tag::ACAMERA_CONTROL_MODE,
+                acamera_metadata_enum_acamera_control_mode::ACAMERA_CONTROL_MODE_AUTO.0,
+            )?;
+            c.set_u8(
+                Tag::ACAMERA_CONTROL_AE_MODE,
+                acamera_metadata_enum_acamera_control_ae_mode::ACAMERA_CONTROL_AE_MODE_ON.0,
+            )?;
+            c.set_u8(
+                Tag::ACAMERA_CONTROL_AWB_MODE,
+                acamera_metadata_enum_acamera_control_awb_mode::ACAMERA_CONTROL_AWB_MODE_AUTO.0,
+            )?;
+            if let Some(af) = af_mode {
+                c.set_u8(Tag::ACAMERA_CONTROL_AF_MODE, af.0)?;
+            }
+            c.set_u8(
+                Tag::ACAMERA_CONTROL_VIDEO_STABILIZATION_MODE,
+                acamera_metadata_enum_acamera_control_video_stabilization_mode::ACAMERA_CONTROL_VIDEO_STABILIZATION_MODE_OFF.0,
+            )?;
+            if has_ois {
+                c.set_u8(
+                    Tag::ACAMERA_LENS_OPTICAL_STABILIZATION_MODE,
+                    acamera_metadata_enum_acamera_lens_optical_stabilization_mode::ACAMERA_LENS_OPTICAL_STABILIZATION_MODE_OFF.0,
+                )?;
+            }
+            if let Some((lo, hi)) = fps_range {
+                c.set_i32s(Tag::ACAMERA_CONTROL_AE_TARGET_FPS_RANGE, &[lo, hi])?;
+            }
+            let mut active = Active {
+                capture: c,
+                encoder,
+                session,
+                lens: lens.clone(),
+                zoom_mode,
+                crop: None,
+                af_mode,
+                af_trigger,
+                max_regions,
+                exposure_steps,
+                exposure_step,
+                focus_until: None,
+            };
+            active.write_zoom(self.state.zoom)?;
+            active.capture.start()?;
+            Ok(active)
+        };
+        configure().map_err(|e| e.to_string())
+    }
+
+    // ------------------------------------------------------------ управление
+
+    fn set_zoom(&mut self, z: f64) -> Result<(), CameraError> {
+        let (min, max) = self.state.zoom_range;
+        if !z.is_finite() {
+            return Ok(());
+        }
+        let z = z.clamp(min, max);
+        let Some(active) = &mut self.active else { return Ok(()) };
+        let target = lens_for_zoom(&self.lenses, z).map(|l| l.id.clone());
+        if target.as_ref().is_some_and(|id| *id != active.lens.id) {
+            self.state.zoom = z;
+            self.restart(target);
+            return Ok(());
+        }
+        active.write_zoom(z)?;
+        active.capture.apply()?;
+        self.state.zoom = z;
+        Ok(())
+    }
+
+    fn set_torch(&mut self, on: bool) -> Result<(), CameraError> {
+        let Some(active) = self.active.as_mut().filter(|_| self.state.torch_available) else { return Ok(()) };
+        let mode = if on { FlashMode::ACAMERA_FLASH_MODE_TORCH } else { FlashMode::ACAMERA_FLASH_MODE_OFF };
+        active.capture.set_u8(Tag::ACAMERA_FLASH_MODE, mode.0)?;
+        active.capture.apply()?;
+        self.state.torch = on;
+        Ok(())
+    }
+
+    /// Фокус и замер экспозиции в точке (0..1) сырого кадра.
+    fn focus_at(&mut self, x: f64, y: f64) -> Result<(), CameraError> {
+        let Some(active) = &mut self.active else { return Ok(()) };
+        let Some(array) = active.lens.active_array.filter(|_| x.is_finite() && y.is_finite()) else {
+            return Ok(());
+        };
+        let visible = visible_region(active.crop.unwrap_or(array), self.state.size);
+        active.set_regions(metering_rect(array, visible, x, y))?;
+        if active.max_regions.1 > 0 {
+            if let Some(mode) = active.af_trigger {
+                // Одиночный автофокус; к непрерывному вернёмся через FOCUS_HOLD.
+                active.capture.set_u8(Tag::ACAMERA_CONTROL_AF_MODE, mode.0)?;
+                active.capture.apply()?;
+                active.trigger(AfTrigger::ACAMERA_CONTROL_AF_TRIGGER_START)?;
+                active.focus_until = Some(Instant::now() + FOCUS_HOLD);
+                return Ok(());
+            }
+        }
+        active.capture.apply()
+    }
+
+    fn finish_focus(&mut self) {
+        if let Some(active) = &mut self.active {
+            if let Err(e) = active.continuous_focus().and_then(|()| active.capture.apply()) {
+                log::warn!("focus: {e}");
+            }
+        }
+    }
+
+    fn reset_focus(&mut self) -> Result<(), CameraError> {
+        let Some(active) = &mut self.active else { return Ok(()) };
+        if let Some(array) = active.lens.active_array {
+            active.set_regions(array)?;
+        }
+        if active.focus_until.is_some() {
+            active.trigger(AfTrigger::ACAMERA_CONTROL_AF_TRIGGER_CANCEL)?;
+        }
+        active.continuous_focus()?;
+        active.capture.apply()
+    }
+
+    fn set_exposure(&mut self, ev: f64) -> Result<(), CameraError> {
+        let Some(active) = self.active.as_mut().filter(|a| a.exposure_step > 0.0 && ev.is_finite()) else {
+            return Ok(());
+        };
+        let (lo, hi) = active.exposure_steps;
+        let steps = (ev / active.exposure_step).round().clamp(lo as f64, hi as f64) as i32;
+        active.capture.set_i32s(Tag::ACAMERA_CONTROL_AE_EXPOSURE_COMPENSATION, &[steps])?;
+        active.capture.apply()?;
+        self.state.exposure = round_to(steps as f64 * active.exposure_step, 1000.0);
+        Ok(())
+    }
+}
+
+impl Active {
+    fn write_zoom(&mut self, z: f64) -> Result<(), CameraError> {
+        match self.zoom_mode {
+            // Пресет 0.5× на телефоне с минимумом 0.6× означает «самый широкий угол».
+            ZoomMode::Ratio { min, max } => {
+                self.capture.set_f32(Tag::ACAMERA_CONTROL_ZOOM_RATIO, z.clamp(min, max) as f32)
+            }
+            ZoomMode::Crop => {
+                self.crop = self.lens.crop_region(self.lens.digital_zoom(z));
+                match self.crop {
+                    Some(r) => self
+                        .capture
+                        .set_i32s(Tag::ACAMERA_SCALER_CROP_REGION, &[r.left, r.top, r.width(), r.height()]),
+                    None => Ok(()),
+                }
+            }
+        }
+    }
+
+    fn set_regions(&mut self, r: Rect) -> Result<(), CameraError> {
+        let region = [r.left, r.top, r.right, r.bottom, 1000];
+        if self.max_regions.0 > 0 {
+            self.capture.set_i32s(Tag::ACAMERA_CONTROL_AE_REGIONS, &region)?;
+        }
+        if self.max_regions.1 > 0 {
+            self.capture.set_i32s(Tag::ACAMERA_CONTROL_AF_REGIONS, &region)?;
+        }
+        Ok(())
+    }
+
+    /// Отправляет триггер одним кадром и возвращает запрос в состояние IDLE.
+    fn trigger(&mut self, t: AfTrigger) -> Result<(), CameraError> {
+        self.capture.set_u8(Tag::ACAMERA_CONTROL_AF_TRIGGER, t.0)?;
+        let result = self.capture.capture_once();
+        self.capture.set_u8(Tag::ACAMERA_CONTROL_AF_TRIGGER, AfTrigger::ACAMERA_CONTROL_AF_TRIGGER_IDLE.0)?;
+        result
+    }
+
+    fn continuous_focus(&mut self) -> Result<(), CameraError> {
+        self.focus_until = None;
+        match self.af_mode {
+            Some(mode) => self.capture.set_u8(Tag::ACAMERA_CONTROL_AF_MODE, mode.0),
+            None => Ok(()),
+        }
+    }
+}
+
+fn facing_value(side: CameraSide) -> u8 {
+    use acamera_metadata_enum_acamera_lens_facing as F;
+    match side {
+        CameraSide::Front => F::ACAMERA_LENS_FACING_FRONT.0 as u8,
+        CameraSide::Back => F::ACAMERA_LENS_FACING_BACK.0 as u8,
+    }
+}
+
+fn facing(m: &Metadata) -> Option<u8> {
+    m.u8s(Tag::ACAMERA_LENS_FACING).first().copied()
+}
+
+fn focal(m: &Metadata) -> Option<f64> {
+    let f = *m.f32s(Tag::ACAMERA_LENS_INFO_AVAILABLE_FOCAL_LENGTHS).first()? as f64;
+    (f.is_finite() && f > 0.0).then_some(f)
+}
+
+/// В NDK прямоугольники метаданных заданы как (left, top, width, height).
+fn active_array(m: &Metadata) -> Option<Rect> {
+    match *m.i32s(Tag::ACAMERA_SENSOR_INFO_ACTIVE_ARRAY_SIZE) {
+        [left, top, w, h] if w >= 2 && h >= 2 => Some(Rect { left, top, right: left + w, bottom: top + h }),
+        _ => None,
+    }
+}

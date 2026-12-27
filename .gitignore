@@ -1,4 +1,5 @@
 # Артефакты сборки
+target/
 dist/
 build_release/
 logs/

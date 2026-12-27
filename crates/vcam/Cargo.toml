@@ -1,0 +1,38 @@
+[package]
+name = "wificam-vcam"
+description = "DirectShow-фильтр «WiFiCam Virtual Camera» (Windows)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "WiFiCamVirtualCam"
+crate-type = ["cdylib"]
+
+[lints.rust]
+non_snake_case = "allow"
+
+[target.'cfg(windows)'.dependencies]
+wificam-core.workspace = true
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_Media_DirectShow",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_MediaFoundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
+] }
+windows-core = "0.62"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = [
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+] }

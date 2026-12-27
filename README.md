@@ -1,6 +1,11 @@
 # WiFiCam
 
-**Камера Android-телефона как веб-камера для Windows и Discord — по Wi-Fi, без проводов, OBS и драйверов ядра.**
+**Камера Android-телефона как веб-камера для Windows, Linux и Discord — по Wi-Fi, без проводов и OBS.**
+
+> **Версия 2 (Rust) — в разработке.** Каталог `crates/` содержит все три части, переписанные на Rust, с
+> поддержкой Linux: см. [«Версия 2: Rust и Linux»](#версия-2-rust-и-linux). Остальной текст описывает
+> выпущенную версию 1.1.0 (C#, Kotlin, C++), её исходники остаются в репозитории. Протокол общий: любая
+> версия на телефоне работает с любой версией на ПК.
 
 Телефон передаёт видео с фронтальной или основной камеры на компьютер. На ПК создаётся виртуальная
 камера **«WiFiCam Virtual Camera»**, которую видит Discord (и любая другая программа). Управление
@@ -102,6 +107,10 @@ Android (Kotlin)                                         Windows 11
   - `0x03 STATUS` (телефон→ПК, JSON): `state`, `camera`, `width`, `height`, `rotation`, `error`,
     `zoom/zoomMin/zoomMax`, `torch/torchAvailable`, `focusSupported`, `exposure/exposureMin/exposureMax/exposureStep`.
     Старые поля и команды сохранены; неизвестные поля/команды игнорируются (обратная совместимость);
+  - версия 2 добавляет `codec` (`h264`, `h265`, `av1`, `vp9`) в HELLO и `codec`/`codecs` в STATUS: кодек следующих
+    данных и список поддерживаемых. Нет поля — H.264. AV1 передаётся как OBU, для VP9 нет CONFIG;
+  - там же версия 2 добавляет размеры 960×540, 2560×1440 и 3840×2160 в HELLO, команду
+    `{"cmd":"set_bitrate","bitrate":8000000}` и поля STATUS `bitrate` и `sizes` (`[[ширина, высота, макс. к/с], …]`);
   - `0x11 CONFIG` (SPS+PPS Annex-B), `0x10 VIDEO` (`[u8 flags][i64 ptsUs][H.264 Annex-B]`), `0x7F ERROR` (JSON).
 - **Виртуальная камера** читает последний кадр из разделяемой памяти `Local\WiFiCamFrames_v1` (seqlock) и
   конвертирует в выбранный потребителем формат (Chromium/Discord не принимают NV12 от DirectShow, поэтому
@@ -142,6 +151,97 @@ powershell -ExecutionPolicy Bypass -File scripts\make-release.ps1 -Version 1.0.0
 - Виртуальная камера: `pc\WiFiCamVirtualCam\build.ps1` (если `build\WiFiCamVirtualCam.dll` занят запущенными
   программами, сборка идёт в файл с суффиксом времени, актуальное имя — в `build\latest.txt`).
 - ПК-приложение: `dotnet publish pc\WiFiCam.App\WiFiCam.App.csproj -c Release -r win-x64 --self-contained true`.
+
+## Версия 2: Rust и Linux
+
+| Каталог | Что это | Вместо |
+|---|---|---|
+| `crates/core` | протокол, преобразование кадров, выбор объектива — общее для всех частей | — |
+| `crates/desktop` | ПК-приложение для Linux и Windows (egui; FFmpeg, APK и DLL камеры встроены) | `pc/WiFiCam.App` |
+| `crates/vcam` | DirectShow-камера `WiFiCamVirtualCam.dll` (те же CLSID и имя) | `pc/WiFiCamVirtualCam` |
+| `crates/android` | Android-приложение на `NativeActivity` (Camera2 NDK + MediaCodec); на Java только фоновая служба | `android` |
+| `crates/xtask` | сборка APK, FFmpeg и готовых программ | Gradle, `scripts` |
+
+Язык интерфейса — русский или английский, по системе.
+
+### Linux
+
+Нужны Rust 1.95+, компилятор C, `clang`, `make`, `nasm`, `pkg-config`, `curl`, Python 3 и заголовки PipeWire.
+Пакеты: Arch — `base-devel clang nasm python pipewire`, Debian/Ubuntu — `build-essential clang curl nasm
+pkg-config python3-venv libpipewire-0.3-dev`.
+Без PipeWire и clang: `cargo build --release --no-default-features`.
+
+```sh
+cargo xtask apk      # приложение для телефона, см. ниже
+cargo xtask linux    # dist/linux/wificam: одна программа, всё внутри
+```
+
+При первой сборке скачиваются и собираются исходники FFmpeg и dav1d (контрольные суммы проверяются) — только
+декодеры H.264, H.265, VP9 и AV1. Обычный `cargo build` этого не делает: он берёт FFmpeg 4–9 из системы.
+
+Пользователю нужен только файл `wificam`: FFmpeg и приложение для телефона уже внутри. Остальное делают кнопки в окне:
+
+- **«Настроить камеру»** — один раз добавляет виртуальную камеру в систему (при необходимости ставит пакет
+  v4l2loopback). Пароль администратора спрашивает система, а если её окна нет — само приложение.
+- **«Приложение на телефон»** — показывает QR-код: телефон скачивает APK по Wi-Fi, кабель и adb не нужны.
+- **«Телефона нет в списке?»** — подключение по адресу, который показан на экране телефона.
+- **«Добавить в меню»** и **«Удалить камеру»**.
+
+Пакеты устанавливаются через pacman, apt или dnf (для dnf нужен репозиторий RPM Fusion).
+
+В карточке «Видео» выбираются разрешение (540p, 720p, 1080p, 1440p, 4K), частота (15, 24, 30, 60 к/с) и битрейт
+(автоматически или 1–50 Мбит/с, меняется без переподключения). Варианты, которых нет у камеры телефона, недоступны.
+Виртуальная камера Linux выдаёт выбранные размер и частоту, в Windows — не больше 1080p и 30 к/с.
+
+Видеокодек выбирается там же: **H.264** (по умолчанию, есть на всех телефонах), **H.265**, **AV1** или **VP9**. Новые
+кодеки дают лучшее качество при том же трафике, но доступны, только если телефон кодирует их аппаратно;
+иначе используется H.264.
+
+Программы видят телефон двумя способами:
+
+- **«WiFiCam Virtual Camera»** — устройство `/dev/video*` модуля v4l2loopback: Discord, браузеры, OBS, Zoom.
+  Другое устройство можно указать в переменной `WIFICAM_V4L2_DEVICE`.
+- **«WiFiCam (PipeWire)»** — камера PipeWire: программы с её поддержкой, настройка и root не нужны.
+
+Журнал: `~/.local/state/wificam/wificam.log`.
+
+### Android
+
+```sh
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+cargo xtask apk              # dist/WiFiCam-android.apk с отладочной подписью
+cargo xtask apk --release    # подпись из android/keystore.properties
+```
+
+Приложение достаточно один раз открыть: дальше экран можно погасить, а приложение закрыть — камера работает и
+принимает подключения, пока не нажать «Выключить» в уведомлении WiFiCam. Кнопка «Отключить компьютер» (в
+приложении и в уведомлении) разрывает связь, но оставляет телефон доступным. После перезагрузки телефона приложение
+нужно открыть снова: включать камеру из фона Android не разрешает. На Xiaomi и некоторых других телефонах систему
+может потребоваться попросить не закрывать приложение: «Контроль активности» → «Нет ограничений».
+
+Нужны Android SDK (`build-tools`, `platforms`), NDK и JDK 11+; Gradle не нужен. Чтобы версия 2 установилась
+поверх 1.1.0, её нужно подписать тем же ключом.
+
+### Windows
+
+```powershell
+cargo xtask windows          # dist\windows\WiFiCam.exe: одна программа, всё внутри
+```
+
+Установщик не нужен: `WiFiCam.exe` запускается из любой папки, камеру регистрирует кнопка «Настроить камеру»
+(с запросом прав администратора). Собирается из Linux: нужны цель
+`x86_64-pc-windows-gnu` и `mingw-w64-gcc` или zig. Сборка в самой Windows (MSYS2) не проверена.
+
+Вместе с программой распространяйте `LICENSE` и `THIRD-PARTY.txt`: этого требуют лицензии FFmpeg и dav1d.
+
+### Проверки
+
+```sh
+cargo test                                        # не требует устройств
+python3 test/sim_phone.py                         # имитация телефона для ПК-приложения
+cargo test -p wificam -- --ignored live_pipewire  # камера PipeWire
+cargo test -p wificam -- --ignored live_v4l2      # камера v4l2loopback (приложение должно быть закрыто)
+```
 
 ## Структура репозитория
 

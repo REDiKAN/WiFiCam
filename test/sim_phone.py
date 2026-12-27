@@ -7,6 +7,7 @@
   - Принимает TCP-подключение (порт 45891), читает HELLO и команды.
   - Генерирует H.264 (ffmpeg libx264) и шлёт CONFIG/STATUS/VIDEO по протоколу WiFiCam.
   - Камера "front" -> testsrc2 (движущаяся картинка), "back" -> testsrc (другая картинка).
+  - Кодек берётся из HELLO (h264, h265, av1, vp9); --codecs ограничивает список, как у настоящего телефона.
   - По команде set_camera перезапускает поток с другой камеры.
 
 Использование:  python sim_phone.py [--name "SimPhone (тест)"] [--id sim-phone]
@@ -97,8 +98,62 @@ class AnnexBParser:
         return nals
 
 
+SIZES = [[960, 540, 60], [1280, 720, 60], [1920, 1080, 60], [3840, 2160, 30]]
+
+ENCODERS = {
+    "h265": ["-c:v", "libx265", "-preset", "ultrafast", "-tune", "zerolatency",
+             "-x265-params", "aud=1:repeat-headers=1:scenecut=0:log-level=none", "-f", "hevc"],
+    "av1": ["-c:v", "libsvtav1", "-preset", "12", "-svtav1-params", "pred-struct=1:rc=2:scd=0", "-f", "ivf"],
+    "vp9": ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-row-mt", "1",
+            "-lag-in-frames", "0", "-f", "ivf"],
+}
+
+
+class IvfParser:
+    """Кадры AV1/VP9 из контейнера IVF."""
+
+    def __init__(self):
+        self.buf = bytearray()
+        self.header = True
+
+    def feed(self, data):
+        self.buf += data
+        if self.header:
+            if len(self.buf) < 32:
+                return []
+            del self.buf[:32]
+            self.header = False
+        out = []
+        while len(self.buf) >= 12:
+            n = struct.unpack("<I", self.buf[:4])[0]
+            if len(self.buf) < 12 + n:
+                break
+            out.append(bytes(self.buf[12:12 + n]))
+            del self.buf[:12 + n]
+        return out
+
+
+class HevcParser:
+    """Кадры H.265: каждый начинается с AUD. Возвращает (заголовки, данные, ключевой)."""
+
+    def __init__(self):
+        self.nals = AnnexBParser()
+        self.au = []
+
+    def feed(self, data):
+        out = []
+        for nal in self.nals.feed(data):
+            t = (nal[4] >> 1) & 0x3F
+            if t == 35 and self.au:
+                cfg = b"".join(n for k, n in self.au if k in (32, 33, 34))
+                out.append((cfg, b"".join(n for k, n in self.au if k < 32), any(16 <= k <= 21 for k, _ in self.au)))
+                self.au = []
+            self.au.append((t, nal))
+        return out
+
+
 class StreamWorker(threading.Thread):
-    def __init__(self, conn, camera, width, height, fps, bitrate, ffmpeg):
+    def __init__(self, conn, camera, width, height, fps, bitrate, ffmpeg, codec="h264"):
         super().__init__(daemon=True)
         self.conn = conn
         self.camera = camera
@@ -107,6 +162,7 @@ class StreamWorker(threading.Thread):
         self.fps = fps
         self.bitrate = bitrate
         self.ffmpeg = ffmpeg
+        self.codec = codec
         self.stop_evt = threading.Event()
         self.proc = None
 
@@ -126,6 +182,34 @@ class StreamWorker(threading.Thread):
                 pass
 
     def run(self):
+        if self.codec == "h264":
+            self.run_h264()
+        else:
+            self.run_other()
+
+    def run_other(self):
+        source = "testsrc2" if self.camera == "front" else "testsrc"
+        cmd = [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi",
+               "-i", f"{source}=size={self.width}x{self.height}:rate={self.fps}", "-pix_fmt", "yuv420p",
+               "-g", str(self.fps), "-b:v", str(self.bitrate)] + ENCODERS[self.codec] + ["-flush_packets", "1", "pipe:1"]
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        parser = HevcParser() if self.codec == "h265" else IvfParser()
+        n = 0
+        while not self.stop_evt.is_set():
+            chunk = self.proc.stdout.read1(65536)
+            if not chunk:
+                break
+            for frame in parser.feed(chunk):
+                cfg, data, key = frame if self.codec == "h265" else (b"", frame, n % self.fps == 0)
+                if n == 0:
+                    if cfg:
+                        self.conn.send(MSG_CONFIG, cfg)
+                    self.conn.send_status("streaming", self.camera, self.width, self.height, 0)
+                    log(f"[{self.camera}] поток {self.codec}: {self.width}x{self.height}@{self.fps}")
+                self.conn.send(MSG_VIDEO, bytes([1 if key else 0]) + struct.pack("<q", n * 1_000_000 // self.fps) + data)
+                n += 1
+
+    def run_h264(self):
         source = "testsrc2" if self.camera == "front" else "testsrc"
         cmd = [
             self.ffmpeg, "-hide_banner", "-loglevel", "error", "-re",
@@ -215,6 +299,7 @@ class SimConnection:
         self.height = args.height
         self.fps = args.fps
         self.bitrate = args.bitrate
+        self.codec = "h264"
         self.closed = False
         # Эмуляция возможностей камеры (зум, фонарик, фокус/экспозиция)
         self.zoom_cur = 1.0
@@ -239,6 +324,8 @@ class SimConnection:
     def send_status(self, state, camera, w, h, rotation, error=None):
         streaming = state == "streaming"
         obj = {
+            "bitrate": self.bitrate, "sizes": SIZES,
+            "codec": self.codec, "codecs": self.args.codecs,
             "state": state, "camera": camera, "width": w, "height": h, "rotation": rotation,
             "zoom": round(self.zoom_cur, 2), "zoomMin": self.zoom_min, "zoomMax": self.zoom_max,
             "torchAvailable": bool(streaming and camera == "back"),
@@ -264,7 +351,8 @@ class SimConnection:
 
     def start_worker(self):
         self.stop_worker()
-        w = StreamWorker(self, self.camera, self.width, self.height, self.fps, self.bitrate, self.args.ffmpeg)
+        w = StreamWorker(self, self.camera, self.width, self.height, self.fps, self.bitrate, self.args.ffmpeg,
+                         self.codec)
         self.worker = w
         w.start()
 
@@ -281,10 +369,14 @@ class SimConnection:
                 return
 
             self.camera = "back" if hello.get("camera") == "back" else "front"
-            self.width = 1280 if int(hello.get("width", 1920)) == 1280 else 1920
-            self.height = 720 if self.width == 1280 else 1080
+            size = [int(hello.get("width", 1920)), int(hello.get("height", 1080))]
+            if size not in [m[:2] for m in SIZES]:
+                size = [1280, 720] if size[0] == 1280 else [1920, 1080]
+            self.width, self.height = size
             self.fps = max(15, min(60, int(hello.get("fps", 30))))
             self.bitrate = int(hello.get("bitrate", 6_000_000))
+            wanted = hello.get("codec", "h264")
+            self.codec = wanted if wanted in self.args.codecs else "h264"
             log(f"HELLO: камера={self.camera}, {self.width}x{self.height}@{self.fps}, {self.bitrate // 1000} кбит/с (raw: {fr[1].decode('utf-8', 'replace')})")
 
             self.send_status("starting", self.camera, 0, 0, 0)
@@ -319,6 +411,10 @@ class SimConnection:
                         self.zoom_cur = max(self.zoom_min, min(self.zoom_max, z))
                         log(f"команда: зум -> {self.zoom_cur:.2f}x")
                         self.send_streaming()
+                    elif name == "set_bitrate":
+                        self.bitrate = max(1_000_000, min(50_000_000, int(cmd.get("bitrate", self.bitrate))))
+                        log(f"команда: битрейт -> {self.bitrate / 1e6:.1f} Мбит/с")
+                        self.start_worker()
                     elif name == "set_torch":
                         if self.camera == "back":
                             self.torch = bool(cmd.get("enabled", False))
@@ -359,6 +455,8 @@ def main():
     ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--fps", type=int, default=30)
     ap.add_argument("--bitrate", type=int, default=6_000_000)
+    ap.add_argument("--codecs", type=lambda s: s.split(","), default=["h264"] + list(ENCODERS),
+                    help="кодеки «телефона» через запятую")
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     default_ffmpeg = os.path.join(root, "third_party", "ffmpeg", "bin", "ffmpeg.exe")
     ap.add_argument("--ffmpeg", default=default_ffmpeg if os.path.exists(default_ffmpeg) else "ffmpeg")

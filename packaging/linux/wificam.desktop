@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=WiFiCam
+Comment=Android phone as a webcam over Wi-Fi
+Comment[ru]=Камера Android-телефона как веб-камера по Wi-Fi
+Exec=wificam
+Icon=camera-web
+Categories=AudioVideo;Video;
+StartupWMClass=wificam

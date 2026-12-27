@@ -1,0 +1,12 @@
+[package]
+name = "xtask"
+description = "Сборка APK и пакета для Windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# только запись без сжатия: библиотеки в APK должны лежать несжатыми
+zip = { version = "8", default-features = false }

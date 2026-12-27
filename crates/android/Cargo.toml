@@ -1,0 +1,25 @@
+[package]
+name = "wificam-android"
+description = "WiFiCam для Android: NativeActivity, Camera2 NDK и MediaCodec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "wificam"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+wificam-core.workspace = true
+serde_json.workspace = true
+ab_glyph = "0.2"
+android-activity = { version = "0.6", features = ["native-activity"] }
+android_logger = { version = "0.15", default-features = false }
+if-addrs = "0.16"
+jni = "0.22"
+log = "0.4"
+ndk = { version = "0.9", default-features = false, features = ["api-level-26", "media", "nativewindow"] }
+ndk-sys = "0.6"
+socket2 = { version = "0.6", features = ["all"] }
