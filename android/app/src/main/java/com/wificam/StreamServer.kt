@@ -197,6 +197,16 @@ class StreamServer(
         @Volatile
         private var streamRotation = 0
 
+        // Зум
+        @Volatile
+        private var zoom = 1.0
+
+        @Volatile
+        private var zoomMin = 1.0
+
+        @Volatile
+        private var zoomMax = 8.0
+
         // Фонарик
         @Volatile
         private var torchAvailable = false
@@ -233,7 +243,7 @@ class StreamServer(
             reqBitrate = json.optInt("bitrate", 6_000_000).coerceIn(1_000_000, 20_000_000)
 
             updateState { UiState(connected = true, pcName = pcAddress, camera = selectedCamera, streaming = false) }
-            startPipeline()
+            startPipeline(resetZoom = true) // новое подключение — зум 1×
 
             while (!closed && running.get()) {
                 val frame = readFrame() ?: break
@@ -246,7 +256,15 @@ class StreamServer(
                                 if (cam != selectedCamera) {
                                     selectedCamera = cam
                                     updateState { it.copy(camera = selectedCamera, streaming = false) }
-                                    startPipeline()
+                                    // смена стороны камеры — зум сбрасывается на 1×
+                                    startPipeline(resetZoom = true)
+                                }
+                            }
+
+                            "set_zoom" -> {
+                                val z = cmd.optDouble("zoom", Double.NaN)
+                                if (!z.isNaN() && z.isFinite()) {
+                                    encoder?.setZoom(z)
                                 }
                             }
 
@@ -292,7 +310,7 @@ class StreamServer(
             sendStatus("streaming", streamCamera, streamWidth, streamHeight, streamRotation, controls = controlsState)
         }
 
-        private fun startPipeline() {
+        private fun startPipeline(resetZoom: Boolean = false) {
             stopPipeline()
             if (closed) return
 
@@ -305,6 +323,11 @@ class StreamServer(
             streamHeight = 0
             streamRotation = 0
             controlsState = CameraControls()
+            if (resetZoom) {
+                zoom = 1.0
+                zoomMin = 1.0
+                zoomMax = 8.0
+            }
             sendStatus("starting", selectedCamera, 0, 0, 0)
 
             val gen = ++pipelineGeneration
@@ -327,7 +350,8 @@ class StreamServer(
                 }
 
                 override fun onStarted(
-                    camera: String, width: Int, height: Int, rotation: Int, controls: CameraControls
+                    camera: String, width: Int, height: Int, rotation: Int, controls: CameraControls,
+                    zoom: Double, zoomMin: Double, zoomMax: Double
                 ) {
                     if (closed || gen != pipelineGeneration) return
                     streamCamera = camera
@@ -335,6 +359,9 @@ class StreamServer(
                     streamHeight = height
                     streamRotation = rotation
                     controlsState = controls
+                    this@Connection.zoom = zoom
+                    this@Connection.zoomMin = zoomMin
+                    this@Connection.zoomMax = zoomMax
                     streamingNow = true
                     sendStatus("streaming", camera, width, height, rotation, controls = controls)
                     updateState {
@@ -360,6 +387,26 @@ class StreamServer(
                     sendStreamingStatus()
                 }
 
+                override fun onZoomChanged(zoom: Double, zoomMin: Double, zoomMax: Double) {
+                    if (closed || gen != pipelineGeneration) return
+                    this@Connection.zoom = zoom
+                    this@Connection.zoomMin = zoomMin
+                    this@Connection.zoomMax = zoomMax
+                    // поток не прерывается — state остаётся streaming
+                    sendStreamingStatus()
+                }
+
+                override fun onRestarting(zoom: Double, zoomMin: Double, zoomMax: Double) {
+                    if (closed || gen != pipelineGeneration) return
+                    this@Connection.zoom = zoom
+                    this@Connection.zoomMin = zoomMin
+                    this@Connection.zoomMax = zoomMax
+                    // объектив меняется — старый пайплайн останавливается, фонарь гаснет
+                    torchAvailable = false
+                    torchOn = false
+                    sendStatus("starting", selectedCamera, 0, 0, 0)
+                }
+
                 override fun onTorchState(available: Boolean, on: Boolean) {
                     if (closed || gen != pipelineGeneration) return
                     torchAvailable = available
@@ -380,7 +427,7 @@ class StreamServer(
             })
 
             encoder = enc
-            enc.start(selectedCamera, reqWidth, reqHeight, reqFps, reqBitrate, displayRotationDegrees())
+            enc.start(selectedCamera, reqWidth, reqHeight, reqFps, reqBitrate, displayRotationDegrees(), zoom)
         }
 
         /** Обработка CONTROL set_torch: применяем только если пайплайн активен и вспышка есть. */
@@ -442,6 +489,9 @@ class StreamServer(
                 .put("width", width)
                 .put("height", height)
                 .put("rotation", rotation)
+                .put("zoom", round2(zoom))
+                .put("zoomMin", round2(zoomMin))
+                .put("zoomMax", round2(zoomMax))
                 .put("torchAvailable", torchAvailable)
                 .put("torch", torchOn)
                 .put("focusSupported", controls.focusSupported)
@@ -452,6 +502,8 @@ class StreamServer(
             if (error != null) json.put("error", error)
             send(MSG_STATUS, json.toString().toByteArray(Charsets.UTF_8))
         }
+
+        private fun round2(v: Double): Double = Math.round(v * 100.0) / 100.0
 
         private fun readFrame(): Pair<Int, ByteArray>? {
             val type = try { input.read() } catch (_: Exception) { -1 }

@@ -98,6 +98,21 @@ public sealed class StreamClient : IDisposable
         }
     }
 
+    /// <summary>Команда телефону: зум относительно основного объектива 1× (0.5 — ультраширик, 2/3 — телевик или цифровой кроп).</summary>
+    public void SendZoom(double zoom)
+    {
+        if (!_running) return;
+        try
+        {
+            if (!double.IsFinite(zoom)) return;
+            SendFrame(MsgControl, JsonSerializer.SerializeToUtf8Bytes(new { cmd = "set_zoom", zoom = Math.Round(zoom, 3) }));
+        }
+        catch (Exception ex)
+        {
+            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+        }
+    }
+
     /// <summary>Тап-фокус/замер экспозиции: x,y — нормированные (0..1) координаты сырого кадра телефона.</summary>
     public void SendFocusAt(double x, double y)
     {

@@ -88,6 +88,7 @@ public partial class MainWindow : Window
 
         _initializing = false;
         UpdateCameraButtons();
+        InitZoom();
         BtnMirror.IsChecked = _pipeline.Mirror;
         Housekeeping();
 
@@ -340,6 +341,7 @@ public partial class MainWindow : Window
 
         ApplyTorchStatus(st);
         ApplyFocusExposureStatus(st);
+        OnZoomStatus(st);
         RefreshStatus();
     }
 
@@ -465,6 +467,8 @@ public partial class MainWindow : Window
             ? $"{_pipeline.Width}×{_pipeline.Height} · {_pipeline.Fps} к/с"
             : "—";
         if (StreamInfoText.Text != info) StreamInfoText.Text = info;
+
+        UpdateZoomUi();
     }
 
     private void UpdateButtons()

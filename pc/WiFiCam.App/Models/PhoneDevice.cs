@@ -31,6 +31,12 @@ public sealed class StreamStatusDto
     public double? ExposureMin { get; set; }
     public double? ExposureMax { get; set; }
     public double? ExposureStep { get; set; }
+
+    // Зум относительно основного объектива 1× (0.5 — ультраширик, 2/3 — телевик или цифровой кроп).
+    // null — старый протокол без полей зума.
+    public double? Zoom { get; set; }
+    public double? ZoomMin { get; set; }
+    public double? ZoomMax { get; set; }
 }
 
 /// <summary>Параметры, передаваемые телефону в HELLO.</summary>
