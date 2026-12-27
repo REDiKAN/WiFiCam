@@ -16,12 +16,17 @@ try {
     Start-Sleep -Milliseconds 500
     New-Item -ItemType Directory -Force -Path $target | Out-Null
 
-    $files = @(
-        'WiFiCam.exe', 'WiFiCam.dll', 'WiFiCam.deps.json', 'WiFiCam.runtimeconfig.json', 'FFmpeg.AutoGen.dll',
-        'avcodec-62.dll', 'avutil-60.dll', 'swresample-6.dll', 'swscale-9.dll'
-    )
-    foreach ($f in $files) {
-        Copy-Item (Join-Path $src $f) (Join-Path $target $f) -Force
+    # Убираем файлы прошлой версии (кроме DLL виртуальной камеры: она может быть загружена другими программами).
+    Get-ChildItem $target -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notlike 'WiFiCamVirtualCam*.dll' } |
+        ForEach-Object {
+            try { Remove-Item $_.FullName -Force -ErrorAction Stop } catch { }
+        }
+
+    # Копируем все файлы приложения из архива (включая runtime .NET — сборка self-contained).
+    $service = @('install.ps1', 'uninstall.ps1', 'install.cmd', 'uninstall.cmd', 'README.txt', 'LICENSE', 'WiFiCamVirtualCam.dll')
+    Get-ChildItem $src -File | Where-Object { $service -notcontains $_.Name } | ForEach-Object {
+        Copy-Item $_.FullName (Join-Path $target $_.Name) -Force
     }
 
     # Виртуальная камера: если старая DLL загружена другим процессом (Discord, NVIDIA Broadcast и т.п.),
@@ -40,6 +45,7 @@ try {
     if ($needUnique) {
         $dllName = "WiFiCamVirtualCam_$(Get-Date -Format 'yyyyMMdd_HHmmss').dll"
         $dllPath = Join-Path $target $dllName
+        Write-Host "Прежняя DLL загружена другим процессом — новые файлы: $dllName"
     }
     Copy-Item (Join-Path $src 'WiFiCamVirtualCam.dll') $dllPath -Force
 
