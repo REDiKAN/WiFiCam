@@ -24,6 +24,9 @@ public sealed class AppSettings
     /// <summary>Автозапуск WiFiCam при входе в Windows (свёрнутым в трей).</summary>
     public bool StartWithWindows { get; set; }
 
+    /// <summary>Оверлеи: время/дата, имя/фамилия/должность, рамка, водяной знак, ч/б.</summary>
+    public OverlaySettings Overlay { get; set; } = new();
+
     public string? LastPhoneId { get; set; }
     public string? LastPhoneName { get; set; }
 
@@ -32,6 +35,8 @@ public sealed class AppSettings
         if (Resolution != "720p" && Resolution != "720p60" && Resolution != "1080p") Resolution = "1080p";
         if (Codec != "hevc" && Codec != "h264") Codec = "h264";
         if (DefaultCamera != "front" && DefaultCamera != "back") DefaultCamera = "front";
+        Overlay ??= new OverlaySettings();
+        Overlay.Normalize();
     }
 
     /// <summary>Параметры потока: разрешение, FPS и базовый битрейт (H.265 экономит ~40% трафика).</summary>

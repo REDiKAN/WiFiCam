@@ -42,20 +42,6 @@ public partial class MainWindow
         _statLastAdaptTick = Environment.TickCount64;
     }
 
-    private void AdaptiveCheck_Click(object sender, RoutedEventArgs e)
-    {
-        _settings.AdaptiveBitrate = AdaptiveCheck.IsChecked == true;
-        _settingsService.Save(_settings);
-        // При включении адаптации возвращаемся к базовому битрейту.
-        if (_settings.AdaptiveBitrate)
-        {
-            _adaptiveTargetBitrate = _configuredBitrate;
-            _adaptiveLowStreak = 0;
-            _adaptiveHighStreak = 0;
-            _adaptiveLastChangeUtc = DateTime.MinValue;
-        }
-    }
-
     /// <summary>Вызывается из Housekeeping (~каждые 250 мс): панель статистики + адаптация битрейта.</summary>
     private void UpdateStatsUi()
     {

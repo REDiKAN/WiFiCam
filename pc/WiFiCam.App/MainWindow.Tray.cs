@@ -43,6 +43,14 @@ public partial class MainWindow
             snapshotItem.Click += (_, _) => Dispatcher.Invoke(TakeSnapshot);
             menu.Items.Add(snapshotItem);
 
+            var settingsItem = new System.Windows.Forms.ToolStripMenuItem("Настройки…");
+            settingsItem.Click += (_, _) => Dispatcher.Invoke(() =>
+            {
+                ShowMainWindow();
+                OpenSettingsWindow();
+            });
+            menu.Items.Add(settingsItem);
+
             menu.Opening += (_, _) =>
             {
                 if (_trayShutterItem != null) _trayShutterItem.Checked = _pipeline.Shutter;
@@ -152,18 +160,6 @@ public partial class MainWindow
         Close();
     }
 
-    private void TrayCheck_Click(object sender, RoutedEventArgs e)
-    {
-        _settings.MinimizeToTray = TrayCheck.IsChecked == true;
-        _settingsService.Save(_settings);
-    }
-
-    private void AutoStartCheck_Click(object sender, RoutedEventArgs e)
-    {
-        _settings.StartWithWindows = AutoStartCheck.IsChecked == true;
-        _settingsService.Save(_settings);
-        AutoStartService.Apply(_settings.StartWithWindows);
-    }
 }
 
 /// <summary>Автозапуск WiFiCam при входе в Windows: HKCU\...\Run = "путь\WiFiCam.exe" --minimized.</summary>

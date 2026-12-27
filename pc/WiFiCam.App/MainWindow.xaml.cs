@@ -36,6 +36,7 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<PhoneDevice> _phones = new();
 
     private StreamClient? _client;
+    private SettingsWindow? _settingsWindow;
     private readonly WriteableBitmap _previewBitmap;
     private readonly DispatcherTimer _timer;
     private bool _initializing = true;
@@ -71,13 +72,13 @@ public partial class MainWindow : Window
         Log.Write($"APP START res={_settings.Resolution} defaultCam={_settings.DefaultCamera} last={_targetId} want={_wantConnected}");
 
         _pipeline.Mirror = _settings.MirrorFor(_selectedCamera);
+        _pipeline.SetOverlaySettings(_settings.Overlay);
         InitRotationUi();
 
         _previewBitmap = new WriteableBitmap(PreviewWidth, PreviewHeight, 96, 96, PixelFormats.Bgra32, null);
         PreviewImage.Source = _previewBitmap;
         PhonesList.ItemsSource = _phones;
 
-        ApplySettingsToUi();
         VcamWarning.Visibility = IsVirtualCameraRegistered() ? Visibility.Collapsed : Visibility.Visible;
 
         _discovery.Start();
@@ -497,20 +498,105 @@ public partial class MainWindow : Window
         BtnFront.IsChecked = _selectedCamera == "front";
     }
 
-    private void ApplySettingsToUi()
+    // ------------------------------------------------- настройки (окно «Настройки…»)
+
+    /// <summary>Общие настройки приложения (доступны окну настроек).</summary>
+    internal AppSettings Settings => _settings;
+
+    /// <summary>Видеоконвейер (для живого предпросмотра в окне настроек).</summary>
+    internal VideoPipeline Pipeline => _pipeline;
+
+    private void BtnOpenSettings_Click(object sender, RoutedEventArgs e) => OpenSettingsWindow();
+
+    internal void OpenSettingsWindow()
     {
-        BtnRes1080.IsChecked = _settings.Resolution == "1080p";
-        BtnRes720.IsChecked = _settings.Resolution == "720p";
-        BtnRes720p60.IsChecked = _settings.Resolution == "720p60";
-        BtnCodecH264.IsChecked = _settings.Codec != "hevc";
-        BtnCodecHevc.IsChecked = _settings.Codec == "hevc";
-        AdaptiveCheck.IsChecked = _settings.AdaptiveBitrate;
-        TrayCheck.IsChecked = _settings.MinimizeToTray;
-        AutoStartCheck.IsChecked = _settings.StartWithWindows;
-        BtnDefFront.IsChecked = _settings.DefaultCamera != "back";
-        BtnDefBack.IsChecked = _settings.DefaultCamera == "back";
-        MirrorFrontCheck.IsChecked = _settings.MirrorFront;
-        MirrorBackCheck.IsChecked = _settings.MirrorBack;
+        if (_settingsWindow != null)
+        {
+            _settingsWindow.Activate();
+            return;
+        }
+        var w = new SettingsWindow(this) { Owner = this };
+        _settingsWindow = w;
+        w.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_settingsWindow, w)) _settingsWindow = null;
+        };
+        w.Show();
+    }
+
+    internal void UpdateResolutionSetting(string resolution)
+    {
+        Log.Write($"SetResolution {resolution} (was {_settings.Resolution}) want={_wantConnected} cam={_selectedCamera}");
+        if (_settings.Resolution != resolution)
+        {
+            _settings.Resolution = resolution;
+            _settingsService.Save(_settings);
+            if (_wantConnected) ReconnectNow();
+        }
+    }
+
+    internal void UpdateCodecSetting(string codec)
+    {
+        Log.Write($"SetCodec {codec} (was {_settings.Codec}) want={_wantConnected}");
+        if (_settings.Codec != codec)
+        {
+            _settings.Codec = codec;
+            _settingsService.Save(_settings);
+            if (_wantConnected) ReconnectNow();
+        }
+    }
+
+    internal void UpdateDefaultCameraSetting(string camera)
+    {
+        if (_settings.DefaultCamera != camera)
+        {
+            _settings.DefaultCamera = camera;
+            _settingsService.Save(_settings);
+        }
+    }
+
+    internal void UpdateMirrorDefaults(bool front, bool back)
+    {
+        _settings.MirrorFront = front;
+        _settings.MirrorBack = back;
+        _settingsService.Save(_settings);
+
+        // сразу применяем к текущей камере
+        _pipeline.Mirror = _settings.MirrorFor(_selectedCamera);
+        BtnMirror.IsChecked = _pipeline.Mirror;
+    }
+
+    internal void UpdateAdaptiveSetting(bool enabled)
+    {
+        _settings.AdaptiveBitrate = enabled;
+        _settingsService.Save(_settings);
+        if (enabled)
+        {
+            _adaptiveTargetBitrate = _configuredBitrate;
+            _adaptiveLowStreak = 0;
+            _adaptiveHighStreak = 0;
+            _adaptiveLastChangeUtc = DateTime.MinValue;
+        }
+    }
+
+    internal void UpdateMinimizeToTray(bool enabled)
+    {
+        _settings.MinimizeToTray = enabled;
+        _settingsService.Save(_settings);
+    }
+
+    internal void UpdateAutoStart(bool enabled)
+    {
+        _settings.StartWithWindows = enabled;
+        _settingsService.Save(_settings);
+        AutoStartService.Apply(enabled);
+    }
+
+    internal void ApplyOverlaySettings(OverlaySettings overlay)
+    {
+        _settings.Overlay = overlay.Clone();
+        _settingsService.Save(_settings);
+        _pipeline.SetOverlaySettings(_settings.Overlay);
     }
 
     private static bool IsVirtualCameraRegistered()
@@ -606,72 +692,6 @@ public partial class MainWindow : Window
     private void BtnMirror_Click(object sender, RoutedEventArgs e)
     {
         _pipeline.Mirror = BtnMirror.IsChecked == true;
-    }
-
-    private void BtnRes1080_Click(object sender, RoutedEventArgs e) => SetResolution("1080p");
-    private void BtnRes720_Click(object sender, RoutedEventArgs e) => SetResolution("720p");
-    private void BtnRes720p60_Click(object sender, RoutedEventArgs e) => SetResolution("720p60");
-
-    private void BtnCodecH264_Click(object sender, RoutedEventArgs e) => SetCodec("h264");
-    private void BtnCodecHevc_Click(object sender, RoutedEventArgs e) => SetCodec("hevc");
-
-    private void SetCodec(string codec)
-    {
-        Log.Write($"SetCodec {codec} (was {_settings.Codec}) want={_wantConnected}");
-        if (_settings.Codec != codec)
-        {
-            _settings.Codec = codec;
-            _settingsService.Save(_settings);
-            if (_wantConnected)
-            {
-                ApplySettingsToUi();
-                ReconnectNow();
-                return;
-            }
-        }
-        ApplySettingsToUi();
-    }
-
-    private void SetResolution(string resolution)
-    {
-        Log.Write($"SetResolution {resolution} (was {_settings.Resolution}) want={_wantConnected} cam={_selectedCamera}");
-        if (_settings.Resolution != resolution)
-        {
-            _settings.Resolution = resolution;
-            _settingsService.Save(_settings);
-            if (_wantConnected)
-            {
-                ApplySettingsToUi();
-                ReconnectNow();
-                return;
-            }
-        }
-        ApplySettingsToUi();
-    }
-
-    private void BtnDefFront_Click(object sender, RoutedEventArgs e) => SetDefaultCamera("front");
-    private void BtnDefBack_Click(object sender, RoutedEventArgs e) => SetDefaultCamera("back");
-
-    private void SetDefaultCamera(string camera)
-    {
-        if (_settings.DefaultCamera != camera)
-        {
-            _settings.DefaultCamera = camera;
-            _settingsService.Save(_settings);
-        }
-        ApplySettingsToUi();
-    }
-
-    private void MirrorDefault_Click(object sender, RoutedEventArgs e)
-    {
-        if (_initializing) return;
-        _settings.MirrorFront = MirrorFrontCheck.IsChecked == true;
-        _settings.MirrorBack = MirrorBackCheck.IsChecked == true;
-        _settingsService.Save(_settings);
-
-        // сразу применяем к текущей камере
-        _pipeline.Mirror = _settings.MirrorFor(_selectedCamera);
-        BtnMirror.IsChecked = _pipeline.Mirror;
     }
 
     private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)

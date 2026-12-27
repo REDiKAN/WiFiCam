@@ -1,7 +1,7 @@
 <Window x:Class="WiFiCam.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="WiFiCam" Height="890" Width="1320" MinHeight="720" MinWidth="1180"
+        Title="WiFiCam" Height="840" Width="1320" MinHeight="720" MinWidth="1180"
         WindowStartupLocation="CenterScreen"
         Background="#0E1117" Foreground="#E8ECF2"
         FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True"
@@ -417,71 +417,9 @@
                             </StackPanel>
                         </Border>
 
-                        <Border Style="{StaticResource Card}">
-                            <StackPanel>
-                                <TextBlock Text="НАСТРОЙКИ" Style="{StaticResource SectionTitle}"/>
-                                <TextBlock Text="Разрешение" Foreground="#B9C3D3" FontSize="12" Margin="0,0,0,6"/>
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="6"/>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="6"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <ToggleButton x:Name="BtnRes1080" Grid.Column="0" Content="1080p"
-                                                  ToolTip="1920×1080, 30 к/с" Padding="4,8"
-                                                  Style="{StaticResource PillToggle}" Click="BtnRes1080_Click"/>
-                                    <ToggleButton x:Name="BtnRes720" Grid.Column="2" Content="720p"
-                                                  ToolTip="1280×720, 30 к/с" Padding="4,8"
-                                                  Style="{StaticResource PillToggle}" Click="BtnRes720_Click"/>
-                                    <ToggleButton x:Name="BtnRes720p60" Grid.Column="4" Content="720p60"
-                                                  ToolTip="1280×720, 60 к/с" Padding="4,8"
-                                                  Style="{StaticResource PillToggle}" Click="BtnRes720p60_Click"/>
-                                </Grid>
-                                <TextBlock Text="Кодек" Foreground="#B9C3D3" FontSize="12" Margin="0,10,0,6"/>
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="8"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <ToggleButton x:Name="BtnCodecH264" Grid.Column="0" Content="H.264"
-                                                  ToolTip="Совместимость со всеми устройствами"
-                                                  Style="{StaticResource PillToggle}" Click="BtnCodecH264_Click"/>
-                                    <ToggleButton x:Name="BtnCodecHevc" Grid.Column="2" Content="H.265 (HEVC)"
-                                                  ToolTip="Меньше трафика при том же качестве (если телефон поддерживает)"
-                                                  Style="{StaticResource PillToggle}" Click="BtnCodecHevc_Click"/>
-                                </Grid>
-                                <CheckBox x:Name="AdaptiveCheck" Content="Адаптивный битрейт под Wi-Fi"
-                                          Style="{StaticResource DarkCheck}" Margin="0,10,0,0" Click="AdaptiveCheck_Click"/>
-                                <TextBlock Text="Камера при запуске" Foreground="#B9C3D3" FontSize="12"
-                                           Margin="0,10,0,6"/>
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="8"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <ToggleButton x:Name="BtnDefFront" Grid.Column="0" Content="Фронтальная"
-                                                  Style="{StaticResource PillToggle}" Click="BtnDefFront_Click"/>
-                                    <ToggleButton x:Name="BtnDefBack" Grid.Column="2" Content="Основная"
-                                                  Style="{StaticResource PillToggle}" Click="BtnDefBack_Click"/>
-                                </Grid>
-                                <TextBlock Text="Зеркало по умолчанию (при переключении камеры)"
-                                           TextWrapping="Wrap" Foreground="#B9C3D3" FontSize="12" Margin="0,10,0,4"/>
-                                <StackPanel Orientation="Horizontal">
-                                    <CheckBox x:Name="MirrorFrontCheck" Content="Фронтальная"
-                                              Style="{StaticResource DarkCheck}" Click="MirrorDefault_Click"/>
-                                    <CheckBox x:Name="MirrorBackCheck" Content="Основная"
-                                              Style="{StaticResource DarkCheck}" Click="MirrorDefault_Click"/>
-                                </StackPanel>
-                                <CheckBox x:Name="TrayCheck" Content="Сворачивать в трей при закрытии окна"
-                                          Style="{StaticResource DarkCheck}" Margin="0,10,0,0" Click="TrayCheck_Click"/>
-                                <CheckBox x:Name="AutoStartCheck" Content="Автозапуск с Windows (свёрнутым в трей)"
-                                          Style="{StaticResource DarkCheck}" Margin="0,8,0,0" Click="AutoStartCheck_Click"/>
-                            </StackPanel>
-                        </Border>
+                        <Button x:Name="BtnOpenSettings" Content="Настройки…"
+                                ToolTip="Разрешение, кодек, оверлеи (время, имя, рамка, водяной знак, ч/б), трей, автозапуск"
+                                Style="{StaticResource PrimaryButton}" Click="BtnOpenSettings_Click"/>
                     </StackPanel>
                 </Grid>
 

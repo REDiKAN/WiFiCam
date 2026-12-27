@@ -1,3 +1,5 @@
+using WiFiCam.Models;
+
 namespace WiFiCam.Services;
 
 /// <summary>
@@ -10,6 +12,8 @@ public sealed unsafe class VideoPipeline : IDisposable
     private H264Decoder? _decoder;
     private volatile string _codec = "h264"; // фактический кодек текущего потока ("h264" | "hevc")
     private readonly SharedFrameWriter _writer;
+    private readonly OverlayRenderer _overlayRenderer = new();
+    private volatile OverlaySettings _overlay = new(); // настройки оверлеев (копия, обновляется из UI)
     private readonly H264Decoder.DecodedFrameHandler _handler;
     private readonly object _frameLock = new();
 
@@ -68,6 +72,15 @@ public sealed unsafe class VideoPipeline : IDisposable
 
     /// <summary>Итоговый поворот: (PhoneRotation + UserRotation) % 360.</summary>
     public int Rotation => (_phoneRotation + _userRotation) % 360;
+
+    /// <summary>Обновляет настройки оверлеев (копия; применяются со следующего кадра).</summary>
+    public void SetOverlaySettings(OverlaySettings settings)
+    {
+        var copy = settings.Clone();
+        var old = _overlay;
+        if (!OverlayRenderer.SameConfig(old, copy))
+            _overlay = copy;
+    }
 
     public bool HasFrame { get { lock (_frameLock) return _hasFrame; } }
     public int Width { get { lock (_frameLock) return _width; } }
@@ -185,6 +198,13 @@ public sealed unsafe class VideoPipeline : IDisposable
                     Nv12Converter.ComposeYuv420ToNv12(y, u, v, ys, us, vs, w, h, _nv12, rotation, mirror, _rot);
                 else
                     Nv12Converter.ComposeNv12(y, ys, w, h, _nv12, rotation, mirror, _rot);
+
+                // Оверлеи: время/дата, имя/фамилия/должность, рамка, водяные знаки.
+                var overlays = _overlay;
+                _overlayRenderer.RenderAndBlend(_nv12, w, h, overlays);
+                // Ч/Б: обнуляем цветоразностные плоскости (U=V=128) — весь кадр становится чёрно-белым.
+                if (overlays.BlackAndWhite)
+                    Array.Fill(_nv12, (byte)128, w * h, w * h / 2);
             }
 
             _width = w;
@@ -267,6 +287,7 @@ public sealed unsafe class VideoPipeline : IDisposable
         if (_disposed) return;
         _disposed = true;
         _writer.Dispose();
+        try { _overlayRenderer.Dispose(); } catch { }
         try { _decoder?.Dispose(); } catch { }
         _decoder = null;
     }

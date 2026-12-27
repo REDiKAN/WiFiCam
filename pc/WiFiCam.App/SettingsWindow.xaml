@@ -1,0 +1,612 @@
+<Window x:Class="WiFiCam.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Настройки — WiFiCam" Height="700" Width="940" MinHeight="600" MinWidth="860"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="#0E1117" Foreground="#E8ECF2"
+        FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display">
+    <Window.Resources>
+        <SolidColorBrush x:Key="CardBg" Color="#161B24"/>
+        <SolidColorBrush x:Key="CardBorder" Color="#242C3A"/>
+        <SolidColorBrush x:Key="MutedBrush" Color="#8B95A7"/>
+
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource CardBg}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource CardBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="14"/>
+            <Setter Property="Margin" Value="0,0,0,10"/>
+        </Style>
+
+        <Style x:Key="SectionTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{StaticResource MutedBrush}"/>
+            <Setter Property="Margin" Value="0,0,0,6"/>
+        </Style>
+
+        <Style x:Key="PillToggle" TargetType="ToggleButton">
+            <Setter Property="Foreground" Value="#DCE3EE"/>
+            <Setter Property="Background" Value="#1E2430"/>
+            <Setter Property="BorderBrush" Value="#2E3646"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="8,8"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#262E3D"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2B4F8F"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#4C8DFF"/>
+                                <Setter Property="Foreground" Value="White"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="TabToggle" TargetType="ToggleButton">
+            <Setter Property="Foreground" Value="#C8D1DF"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="18,9"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="9" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#1E2430"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2B4F8F"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#4C8DFF"/>
+                                <Setter Property="Foreground" Value="White"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PillButton" TargetType="Button">
+            <Setter Property="Foreground" Value="#DCE3EE"/>
+            <Setter Property="Background" Value="#1E2430"/>
+            <Setter Property="BorderBrush" Value="#2E3646"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="12,7"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#262E3D"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2B4F8F"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#4C8DFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PrimaryButton" TargetType="Button">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Background" Value="#3B7BFF"/>
+            <Setter Property="Padding" Value="14,10"/>
+            <Setter Property="FontSize" Value="13.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#528BFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2F66DB"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkCheck" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="#DCE3EE"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,4,14,0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+
+        <Style x:Key="DarkBox" TargetType="TextBox">
+            <Setter Property="Background" Value="#0E131B"/>
+            <Setter Property="Foreground" Value="#E8ECF2"/>
+            <Setter Property="CaretBrush" Value="#E8ECF2"/>
+            <Setter Property="SelectionBrush" Value="#3B7BFF"/>
+            <Setter Property="BorderBrush" Value="#2E3646"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="7,5"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+
+        <Style x:Key="DarkComboItem" TargetType="ComboBoxItem">
+            <Setter Property="Foreground" Value="#E8ECF2"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Padding" Value="10,7"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                Padding="{TemplateBinding Padding}" CornerRadius="5" Margin="4,2">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2B4F8F"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#26406B"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkCombo" TargetType="ComboBox">
+            <Setter Property="Foreground" Value="#E8ECF2"/>
+            <Setter Property="Height" Value="36"/>
+            <Setter Property="ItemContainerStyle" Value="{StaticResource DarkComboItem}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="ToggleButton" Focusable="False" ClickMode="Press"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="Bd" Background="#0E131B" BorderBrush="#2E3646"
+                                                BorderThickness="1" CornerRadius="7">
+                                            <TextBlock Text="▾" Foreground="#8B95A7" HorizontalAlignment="Right"
+                                                       VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Bd" Property="BorderBrush" Value="#4C8DFF"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter x:Name="ContentSite" IsHitTestVisible="False"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              Margin="10,0,28,0" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+                            <Popup x:Name="Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
+                                   AllowsTransparency="True" Focusable="False" PopupAnimation="Slide">
+                                <Border Background="#161B24" BorderBrush="#2E3646" BorderThickness="1"
+                                        CornerRadius="7" MinWidth="{TemplateBinding ActualWidth}"
+                                        MaxHeight="{TemplateBinding MaxDropDownHeight}" Margin="0,3,0,0">
+                                    <ScrollViewer>
+                                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PosSlider" TargetType="Slider">
+            <Setter Property="Minimum" Value="0"/>
+            <Setter Property="Maximum" Value="100"/>
+            <Setter Property="TickFrequency" Value="1"/>
+            <Setter Property="SmallChange" Value="1"/>
+            <Setter Property="LargeChange" Value="5"/>
+            <Setter Property="IsSnapToTickEnabled" Value="True"/>
+            <Setter Property="IsMoveToPointEnabled" Value="True"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <Style x:Key="PosValue" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#DCE3EE"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextAlignment" Value="Right"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Вкладки -->
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+            <ToggleButton x:Name="TabGeneral" Content="Общие" Style="{StaticResource TabToggle}"
+                          Click="TabGeneral_Click"/>
+            <ToggleButton x:Name="TabOverlay" Content="Оверлеи" Style="{StaticResource TabToggle}"
+                          Margin="8,0,0,0" Click="TabOverlay_Click"/>
+        </StackPanel>
+
+        <Grid Grid.Row="1">
+            <!-- ============================ Вкладка «Общие» ============================ -->
+            <ScrollViewer x:Name="GeneralPanel" VerticalScrollBarVisibility="Auto">
+                <StackPanel MaxWidth="720" HorizontalAlignment="Left">
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="ИЗОБРАЖЕНИЕ И СЕТЬ" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Text="Разрешение" Foreground="#B9C3D3" FontSize="12" Margin="0,0,0,6"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="6"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="6"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <ToggleButton x:Name="BtnRes1080" Grid.Column="0" Content="1080p"
+                                              ToolTip="1920×1080, 30 к/с" Style="{StaticResource PillToggle}" Click="BtnRes1080_Click"/>
+                                <ToggleButton x:Name="BtnRes720" Grid.Column="2" Content="720p"
+                                              ToolTip="1280×720, 30 к/с" Style="{StaticResource PillToggle}" Click="BtnRes720_Click"/>
+                                <ToggleButton x:Name="BtnRes720p60" Grid.Column="4" Content="720p60"
+                                              ToolTip="1280×720, 60 к/с" Style="{StaticResource PillToggle}" Click="BtnRes720p60_Click"/>
+                            </Grid>
+                            <TextBlock Text="Кодек" Foreground="#B9C3D3" FontSize="12" Margin="0,12,0,6"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="8"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <ToggleButton x:Name="BtnCodecH264" Grid.Column="0" Content="H.264"
+                                              ToolTip="Совместимость со всеми устройствами"
+                                              Style="{StaticResource PillToggle}" Click="BtnCodecH264_Click"/>
+                                <ToggleButton x:Name="BtnCodecHevc" Grid.Column="2" Content="H.265 (HEVC)"
+                                              ToolTip="Меньше трафика при том же качестве (если телефон поддерживает)"
+                                              Style="{StaticResource PillToggle}" Click="BtnCodecHevc_Click"/>
+                            </Grid>
+                            <CheckBox x:Name="AdaptiveCheck" Content="Адаптивный битрейт под Wi-Fi (авто-снижение при просадке)"
+                                      Style="{StaticResource DarkCheck}" Margin="0,12,0,0" Click="AdaptiveCheck_Click"/>
+                            <TextBlock Text="Смена разрешения/кодека применяется с переподключением к телефону."
+                                       Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,10,0,0"/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="КАМЕРА И ЗЕРКАЛО" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Text="Камера при запуске" Foreground="#B9C3D3" FontSize="12" Margin="0,0,0,6"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="8"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <ToggleButton x:Name="BtnDefFront" Grid.Column="0" Content="Фронтальная"
+                                              Style="{StaticResource PillToggle}" Click="BtnDefFront_Click"/>
+                                <ToggleButton x:Name="BtnDefBack" Grid.Column="2" Content="Основная"
+                                              Style="{StaticResource PillToggle}" Click="BtnDefBack_Click"/>
+                            </Grid>
+                            <TextBlock Text="Зеркало по умолчанию (при переключении камеры)"
+                                       Foreground="#B9C3D3" FontSize="12" Margin="0,12,0,2"/>
+                            <StackPanel Orientation="Horizontal">
+                                <CheckBox x:Name="MirrorFrontCheck" Content="Фронтальная"
+                                          Style="{StaticResource DarkCheck}" Click="MirrorDefault_Click"/>
+                                <CheckBox x:Name="MirrorBackCheck" Content="Основная"
+                                          Style="{StaticResource DarkCheck}" Click="MirrorDefault_Click"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="ПРИЛОЖЕНИЕ" Style="{StaticResource SectionTitle}"/>
+                            <CheckBox x:Name="TrayCheck" Content="Сворачивать в трей при закрытии окна"
+                                      Style="{StaticResource DarkCheck}" Click="TrayCheck_Click"/>
+                            <CheckBox x:Name="AutoStartCheck" Content="Автозапуск с Windows (свёрнутым в трей)"
+                                      Style="{StaticResource DarkCheck}" Margin="0,8,14,0" Click="AutoStartCheck_Click"/>
+                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                                       Margin="0,10,0,0" LineHeight="16"
+                                       Text="Полный выход из приложения — «Выход» в меню значка в трее. Шторка: Ctrl+Alt+S (работает и когда окно свёрнуто). Снимок в буфер и переключение шторки также доступны из меню трея."/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- ============================ Вкладка «Оверлеи» ============================ -->
+            <Grid x:Name="OverlayPanel" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="392"/>
+                </Grid.ColumnDefinitions>
+
+                <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0">
+                    <StackPanel Margin="0,0,4,0">
+                        <!-- Время и дата -->
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="ВРЕМЯ И ДАТА (С КОМПЬЮТЕРА)" Style="{StaticResource SectionTitle}"/>
+                                <ComboBox x:Name="ClockCombo" Style="{StaticResource DarkCombo}"
+                                          SelectionChanged="Overlay_Changed">
+                                    <ComboBoxItem Content="Выкл"/>
+                                    <ComboBoxItem Content="Только время"/>
+                                    <ComboBoxItem Content="Только дата"/>
+                                    <ComboBoxItem Content="Дата и время"/>
+                                </ComboBox>
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="26"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="X" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                                    <Slider x:Name="ClockXSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Value="2"
+                                            ValueChanged="Overlay_Changed"/>
+                                    <TextBlock x:Name="ClockXVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="2%"/>
+                                </Grid>
+                                <Grid Margin="0,6,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="26"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Y" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                                    <Slider x:Name="ClockYSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Value="2"
+                                            ValueChanged="Overlay_Changed"/>
+                                    <TextBlock x:Name="ClockYVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="2%"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Имя, фамилия, должность -->
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="ИМЯ, ФАМИЛИЯ, ДОЛЖНОСТЬ" Style="{StaticResource SectionTitle}"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <CheckBox x:Name="NameCheck" Content="Имя" Style="{StaticResource DarkCheck}"
+                                              Margin="0,4,10,0" Click="Overlay_Changed"/>
+                                    <TextBox x:Name="NameBox" Grid.Column="1" Style="{StaticResource DarkBox}"
+                                             TextChanged="Overlay_Changed"/>
+                                </Grid>
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <CheckBox x:Name="SurnameCheck" Content="Фамилия" Style="{StaticResource DarkCheck}"
+                                              Margin="0,4,10,0" Click="Overlay_Changed"/>
+                                    <TextBox x:Name="SurnameBox" Grid.Column="1" Style="{StaticResource DarkBox}"
+                                             TextChanged="Overlay_Changed"/>
+                                </Grid>
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <CheckBox x:Name="TitleCheck" Content="Должность" Style="{StaticResource DarkCheck}"
+                                              Margin="0,4,10,0" Click="Overlay_Changed"/>
+                                    <TextBox x:Name="TitleBox" Grid.Column="1" Style="{StaticResource DarkBox}"
+                                             TextChanged="Overlay_Changed"/>
+                                </Grid>
+                                <TextBlock Text="Положение блока (X/Y, % кадра)" Foreground="{StaticResource MutedBrush}"
+                                           FontSize="11.5" Margin="0,10,0,2"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="26"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="X" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                                    <Slider x:Name="NameXSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Value="2"
+                                            ValueChanged="Overlay_Changed"/>
+                                    <TextBlock x:Name="NameXVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="2%"/>
+                                </Grid>
+                                <Grid Margin="0,6,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="26"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Y" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                                    <Slider x:Name="NameYSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Value="70"
+                                            ValueChanged="Overlay_Changed"/>
+                                    <TextBlock x:Name="NameYVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="70%"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Рамка -->
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="РАМКА" Style="{StaticResource SectionTitle}"/>
+                                <ComboBox x:Name="FrameCombo" Style="{StaticResource DarkCombo}"
+                                          SelectionChanged="Overlay_Changed">
+                                    <ComboBoxItem Content="Нет"/>
+                                    <ComboBoxItem Content="Тонкая линия"/>
+                                    <ComboBoxItem Content="Двойная линия"/>
+                                    <ComboBoxItem Content="Уголки"/>
+                                    <ComboBoxItem Content="Своя рамка (PNG)…"/>
+                                </ComboBox>
+                                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                    <Button x:Name="BtnPickFrame" Content="Выбрать PNG…" Style="{StaticResource PillButton}"
+                                            Click="BtnPickFrame_Click"/>
+                                    <TextBlock x:Name="FrameFileText" Text="файл не выбран" Foreground="{StaticResource MutedBrush}"
+                                               FontSize="12" VerticalAlignment="Center" Margin="10,0,0,0"
+                                               TextTrimming="CharacterEllipsis" MaxWidth="280"/>
+                                </StackPanel>
+                                <TextBlock Text="Своя рамка — PNG с прозрачностью, растягивается на весь кадр."
+                                           Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,6,0,0"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Водяной знак -->
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="ВОДЯНОЙ ЗНАК" Style="{StaticResource SectionTitle}"/>
+                                <StackPanel Orientation="Horizontal">
+                                    <CheckBox x:Name="WmImageCheck" Content="Картинка (PNG)" Style="{StaticResource DarkCheck}"
+                                              Margin="0,4,10,0" Click="Overlay_Changed"/>
+                                    <Button x:Name="BtnPickWm" Content="Выбрать PNG…" Style="{StaticResource PillButton}"
+                                            Padding="10,5" Click="BtnPickWm_Click"/>
+                                    <TextBlock x:Name="WmFileText" Text="файл не выбран" Foreground="{StaticResource MutedBrush}"
+                                               FontSize="12" VerticalAlignment="Center" Margin="10,0,0,0"
+                                               TextTrimming="CharacterEllipsis" MaxWidth="200"/>
+                                </StackPanel>
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="26"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="X" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                                    <Slider x:Name="WmImageXSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Value="82"
+                                            ValueChanged="Overlay_Changed"/>
+                                    <TextBlock x:Name="WmImageXVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="82%"/>
+                                </Grid>
+                                <Grid Margin="0,6,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="26"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Y" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                                    <Slider x:Name="WmImageYSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Value="78"
+                                            ValueChanged="Overlay_Changed"/>
+                                    <TextBlock x:Name="WmImageYVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="78%"/>
+                                </Grid>
+                                <Grid Margin="0,6,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="42"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Ширина" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}" FontSize="11.5"/>
+                                    <Slider x:Name="WmImageWidthSlider" Grid.Column="1" Style="{StaticResource PosSlider}"
+                                            Minimum="3" Maximum="60" Value="15" ValueChanged="Overlay_Changed"/>
+                                    <TextBlock x:Name="WmImageWidthVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="15%"/>
+                                </Grid>
+
+                                <Border Height="1" Background="{StaticResource CardBorder}" Margin="0,10,0,2"/>
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <CheckBox x:Name="WmTextCheck" Content="Надпись" Style="{StaticResource DarkCheck}"
+                                              Margin="0,4,10,0" Click="Overlay_Changed"/>
+                                    <TextBox x:Name="WmTextBox" Grid.Column="1" Style="{StaticResource DarkBox}"
+                                             TextChanged="Overlay_Changed"/>
+                                </Grid>
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="26"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="X" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                                    <Slider x:Name="WmTextXSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Value="74"
+                                            ValueChanged="Overlay_Changed"/>
+                                    <TextBlock x:Name="WmTextXVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="74%"/>
+                                </Grid>
+                                <Grid Margin="0,6,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="26"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Y" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                                    <Slider x:Name="WmTextYSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Value="5"
+                                            ValueChanged="Overlay_Changed"/>
+                                    <TextBlock x:Name="WmTextYVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="5%"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Ч/Б -->
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="ЧЁРНО-БЕЛОЕ ИЗОБРАЖЕНИЕ" Style="{StaticResource SectionTitle}"/>
+                                <ToggleButton x:Name="BwToggle" Content="Ч/Б — чёрно-белое изображение"
+                                              Style="{StaticResource PillToggle}" Click="Overlay_Changed"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- Живой предпросмотр -->
+                <StackPanel Grid.Column="1" Margin="8,0,0,0">
+                    <Border Background="#04060A" BorderBrush="{StaticResource CardBorder}" BorderThickness="1"
+                            CornerRadius="10" ClipToBounds="True" Height="219">
+                        <Grid>
+                            <Image x:Name="PreviewImage" Stretch="Uniform"/>
+                            <TextBlock x:Name="PreviewNoSignal" Text="Нет сигнала" Foreground="#4E5A6E" FontSize="16"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Grid>
+                    </Border>
+                    <TextBlock Text="Предпросмотр — как в виртуальной камере (Discord)" Foreground="{StaticResource MutedBrush}"
+                               FontSize="12" Margin="2,8,0,0"/>
+                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                               Margin="2,8,0,0" LineHeight="16"
+                               Text="Оверлеи рисуются на ПК поверх кадра и попадают в превью, виртуальную камеру и снимок. Изменения применяются сразу; при включённой шторке оверлеи не показываются."/>
+                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                               Margin="2,8,0,0" LineHeight="16"
+                               Text="Координаты X/Y — положение элемента в процентах от ширины/высоты кадра (0% — левый/верхний край)."/>
+                </StackPanel>
+            </Grid>
+        </Grid>
+
+        <Button Grid.Row="2" x:Name="CloseBtn" Content="Закрыть" Style="{StaticResource PrimaryButton}"
+                Width="140" HorizontalAlignment="Right" Margin="0,12,0,0" Click="CloseBtn_Click"/>
+    </Grid>
+</Window>
