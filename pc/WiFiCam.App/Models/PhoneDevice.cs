@@ -24,6 +24,13 @@ public sealed class StreamStatusDto
     // Фонарик: старые версии телефона эти поля не присылают — тогда остаётся null
     public bool? Torch { get; set; }
     public bool? TorchAvailable { get; set; }
+
+    // Фокус/экспозиция (необязательные поля: старые версии телефона их не присылают → null).
+    public bool? FocusSupported { get; set; }
+    public double? Exposure { get; set; }
+    public double? ExposureMin { get; set; }
+    public double? ExposureMax { get; set; }
+    public double? ExposureStep { get; set; }
 }
 
 /// <summary>Параметры, передаваемые телефону в HELLO.</summary>

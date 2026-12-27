@@ -177,12 +177,13 @@ class StreamServer(
         private var encoder: CameraEncoder? = null
         private var selectedCamera = "front"
 
-        // Состояние фонаря для STATUS (обновляется из callback'ов CameraEncoder)
+        // Номер текущего пайплайна: callback'и от старого (остановленного) энкодера игнорируются
         @Volatile
-        private var torchAvailable = false
+        private var pipelineGeneration = 0
 
+        // Текущее состояние трансляции для STATUS (обновляется из callback'ов CameraEncoder)
         @Volatile
-        private var torchOn = false
+        private var streamCamera = "front"
 
         @Volatile
         private var streamingNow = false
@@ -196,9 +197,16 @@ class StreamServer(
         @Volatile
         private var streamRotation = 0
 
-        // Номер текущего пайплайна: callback'и от старого (остановленного) энкодера игнорируются
+        // Фонарик
         @Volatile
-        private var pipelineGeneration = 0
+        private var torchAvailable = false
+
+        @Volatile
+        private var torchOn = false
+
+        // Фокус/экспозиция
+        @Volatile
+        private var controlsState = CameraControls()
 
         private var reqWidth = 1920
         private var reqHeight = 1080
@@ -242,9 +250,21 @@ class StreamServer(
                                 }
                             }
 
-                            "set_torch" -> {
-                                applyTorch(cmd.optBoolean("enabled", false))
+                            "set_torch" -> applyTorch(cmd.optBoolean("enabled", false))
+
+                            "focus_at" -> {
+                                val x = cmd.optDouble("x", Double.NaN)
+                                val y = cmd.optDouble("y", Double.NaN)
+                                if (x.isFinite() && y.isFinite()) encoder?.focusAt(x, y)
                             }
+
+                            "reset_focus" -> encoder?.resetFocus()
+
+                            "set_exposure" -> {
+                                val ev = cmd.optDouble("ev", Double.NaN)
+                                if (ev.isFinite()) encoder?.setExposure(ev)
+                            }
+                            // неизвестные команды игнорируем
                         }
                     } catch (_: Exception) {
                         // некорректная команда
@@ -266,17 +286,25 @@ class StreamServer(
             try { socket.close() } catch (_: Exception) {}
         }
 
+        /** Отправляет STATUS streaming с текущим сохранённым состоянием (если трансляция идёт). */
+        private fun sendStreamingStatus() {
+            if (!streamingNow) return
+            sendStatus("streaming", streamCamera, streamWidth, streamHeight, streamRotation, controls = controlsState)
+        }
+
         private fun startPipeline() {
             stopPipeline()
             if (closed) return
 
-            // Новая сессия камеры всегда начинается с выключенным фонарём
+            // Новая сессия камеры всегда начинается с выключенным фонарём; фокус/экспозиция — нейтральные
             torchAvailable = false
             torchOn = false
             streamingNow = false
+            streamCamera = selectedCamera
             streamWidth = 0
             streamHeight = 0
             streamRotation = 0
+            controlsState = CameraControls()
             sendStatus("starting", selectedCamera, 0, 0, 0)
 
             val gen = ++pipelineGeneration
@@ -298,13 +326,17 @@ class StreamServer(
                     send(MSG_VIDEO, payload)
                 }
 
-                override fun onStarted(camera: String, width: Int, height: Int, rotation: Int) {
+                override fun onStarted(
+                    camera: String, width: Int, height: Int, rotation: Int, controls: CameraControls
+                ) {
                     if (closed || gen != pipelineGeneration) return
-                    streamingNow = true
+                    streamCamera = camera
                     streamWidth = width
                     streamHeight = height
                     streamRotation = rotation
-                    sendStatus("streaming", camera, width, height, rotation)
+                    controlsState = controls
+                    streamingNow = true
+                    sendStatus("streaming", camera, width, height, rotation, controls = controls)
                     updateState {
                         it.copy(
                             camera = camera,
@@ -316,13 +348,16 @@ class StreamServer(
                     }
                 }
 
-                override fun onError(message: String) {
+                override fun onControlsChanged(
+                    camera: String, width: Int, height: Int, rotation: Int, controls: CameraControls
+                ) {
                     if (closed || gen != pipelineGeneration) return
-                    streamingNow = false
-                    torchAvailable = false
-                    torchOn = false
-                    sendStatus("error", selectedCamera, 0, 0, 0, message)
-                    updateState { it.copy(streaming = false, message = message) }
+                    streamCamera = camera
+                    streamWidth = width
+                    streamHeight = height
+                    streamRotation = rotation
+                    controlsState = controls
+                    sendStreamingStatus()
                 }
 
                 override fun onTorchState(available: Boolean, on: Boolean) {
@@ -330,9 +365,17 @@ class StreamServer(
                     torchAvailable = available
                     torchOn = available && on
                     // Во время трансляции сразу сообщаем ПК актуальное состояние фонаря
-                    if (streamingNow) {
-                        sendStatus("streaming", selectedCamera, streamWidth, streamHeight, streamRotation)
-                    }
+                    sendStreamingStatus()
+                }
+
+                override fun onError(message: String) {
+                    if (closed || gen != pipelineGeneration) return
+                    streamingNow = false
+                    torchAvailable = false
+                    torchOn = false
+                    controlsState = CameraControls()
+                    sendStatus("error", selectedCamera, 0, 0, 0, message)
+                    updateState { it.copy(streaming = false, message = message) }
                 }
             })
 
@@ -347,7 +390,7 @@ class StreamServer(
                 // Фонаря нет или камера ещё не готова — он остаётся выключенным
                 if (torchOn) {
                     torchOn = false
-                    if (streamingNow) sendStatus("streaming", selectedCamera, streamWidth, streamHeight, streamRotation)
+                    sendStreamingStatus()
                 }
                 return
             }
@@ -385,7 +428,13 @@ class StreamServer(
         }
 
         private fun sendStatus(
-            state: String, camera: String, width: Int, height: Int, rotation: Int, error: String? = null
+            state: String,
+            camera: String,
+            width: Int,
+            height: Int,
+            rotation: Int,
+            error: String? = null,
+            controls: CameraControls = CameraControls()
         ) {
             val json = JSONObject()
                 .put("state", state)
@@ -395,6 +444,11 @@ class StreamServer(
                 .put("rotation", rotation)
                 .put("torchAvailable", torchAvailable)
                 .put("torch", torchOn)
+                .put("focusSupported", controls.focusSupported)
+                .put("exposure", controls.exposure)
+                .put("exposureMin", controls.exposureMin)
+                .put("exposureMax", controls.exposureMax)
+                .put("exposureStep", controls.exposureStep)
             if (error != null) json.put("error", error)
             send(MSG_STATUS, json.toString().toByteArray(Charsets.UTF_8))
         }
