@@ -2,43 +2,80 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod audio;
 mod client;
 mod decoder;
 mod discovery;
+mod engine;
+mod hotkey;
+mod instance;
 mod log;
+mod overlay;
 mod pipeline;
+mod saver;
 mod session;
 mod settings;
+mod settings_ui;
 mod setup;
+mod stats;
 mod tools;
+mod tray;
+mod update;
 mod vcam;
 
 use discovery::Phone;
+use engine::{Action, Engine};
 use std::process::ExitCode;
-use wificam_core::lang::Lang;
+use std::sync::Arc;
 
 const HELP: &str = "\
 WiFiCam — камера Android-телефона как веб-камера / Android phone as a webcam
 
-wificam [--connect IP[:PORT]]
+wificam [--connect IP[:PORT]] [--minimized]
+wificam --shutter
 
-  --connect   подключиться по адресу, если поиск в сети не находит телефон
-              connect to this address when discovery does not find the phone";
+  --connect    подключиться по адресу, если поиск в сети не находит телефон
+               connect to this address when discovery does not find the phone
+  --minimized  запустить в трее, без окна
+               start in the tray, without a window
+  --shutter    закрыть или открыть шторку в уже запущенной программе
+               close or open the shutter in the running program";
 
-fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Phone>, String> {
-    let mut phone = None;
+#[derive(Debug, Default, PartialEq)]
+struct Args {
+    phone: Option<Phone>,
+    minimized: bool,
+    shutter: bool,
+}
+
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut parsed = Args::default();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--connect" => {
                 let v = args.next().unwrap_or_default();
                 let addr = discovery::parse_address(&v)
                     .ok_or_else(|| format!("--connect: IP[:PORT], получено/got «{v}»"))?;
-                phone = Some(Phone::manual(addr));
+                parsed.phone = Some(Phone::manual(addr));
             }
+            "--minimized" => parsed.minimized = true,
+            "--shutter" => parsed.shutter = true,
             _ => return Err(HELP.into()),
         }
     }
-    Ok(phone)
+    Ok(parsed)
+}
+
+/// Передаёт просьбу уже запущенной программе; `true` — она её приняла.
+fn hand_over(args: &Args) -> bool {
+    if args.shutter {
+        return instance::send(Some(&Action::Shutter));
+    }
+    match &args.phone {
+        Some(p) => instance::send(Some(&Action::Connect(p.addr.to_string()))),
+        None if args.minimized => instance::send(None),
+        None => instance::send(Some(&Action::Open)),
+    }
 }
 
 fn main() -> ExitCode {
@@ -48,37 +85,69 @@ fn main() -> ExitCode {
             return setup::elevated(verb);
         }
     }
-    let manual = match parse_args(std::env::args().skip(1)) {
-        Ok(m) => m,
+    let args = match parse_args(std::env::args().skip(1)) {
+        Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::from(2);
         }
     };
+    if hand_over(&args) {
+        return ExitCode::SUCCESS;
+    }
+    if args.shutter {
+        eprintln!("WiFiCam не запущен / WiFiCam is not running");
+        return ExitCode::FAILURE;
+    }
     log::init();
-    let lang = Lang::from_locale(&sys_locale::get_locale().unwrap_or_default());
     log!("WiFiCam {}", env!("CARGO_PKG_VERSION"));
 
+    let engine = Engine::start(args.phone);
+    instance::listen(engine.actions());
+    let mut result = ExitCode::SUCCESS;
+    let mut visible = !args.minimized;
+    // Закрытое окно уничтожается, а не прячется: в Wayland прятать окна нельзя.
+    loop {
+        if visible {
+            if let Err(e) = run_window(&engine) {
+                log!("window: {e}");
+                result = ExitCode::FAILURE;
+                break;
+            }
+            if !engine.stays_in_tray() {
+                break;
+            }
+        }
+        if !engine.window.wait_for_open() {
+            break;
+        }
+        visible = true;
+    }
+    engine.session.lock().unwrap().flush();
+    result
+}
+
+fn run_window(engine: &Arc<Engine>) -> eframe::Result {
+    let size = tray::ICON_SIZE as u32;
+    let icon = eframe::egui::IconData { rgba: tray::icon(), width: size, height: size };
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("WiFiCam")
             .with_app_id("wificam")
+            .with_icon(icon)
             .with_inner_size([1320.0, 880.0])
             .with_min_inner_size([980.0, 600.0]),
         centered: true,
         ..Default::default()
     };
-    match eframe::run_native(
+    let e = engine.clone();
+    let result = eframe::run_native(
         "wificam",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::start(&cc.egui_ctx, lang, manual)))),
-    ) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            log!("window: {e}");
-            ExitCode::FAILURE
-        }
-    }
+        Box::new(move |cc| Ok(Box::new(app::App::start(&cc.egui_ctx, e)))),
+    );
+    engine.window.attach(None);
+    result
 }
 
 #[cfg(test)]
@@ -88,16 +157,13 @@ mod tests {
     #[test]
     fn arguments() {
         let parse = |a: &[&str]| parse_args(a.iter().map(|s| s.to_string()));
-        assert_eq!(parse(&[]), Ok(None));
-        assert_eq!(
-            parse(&["--connect", "10.0.0.2"]).unwrap().unwrap().addr,
-            "10.0.0.2:45891".parse().unwrap()
-        );
-        assert_eq!(parse(&["--connect", "10.0.0.2:5"]).unwrap().unwrap().addr, "10.0.0.2:5".parse().unwrap());
-        assert!(
-            parse(&["--connect"]).is_err()
-                && parse(&["--connect", "phone"]).is_err()
-                && parse(&["-x"]).is_err()
-        );
+        let addr = |a: &[&str]| parse(a).unwrap().phone.unwrap().addr;
+        assert_eq!(parse(&[]), Ok(Args::default()));
+        assert_eq!(addr(&["--connect", "10.0.0.2"]), "10.0.0.2:45891".parse().unwrap());
+        assert_eq!(addr(&["--connect", "10.0.0.2:5"]), "10.0.0.2:5".parse().unwrap());
+        assert!(parse(&["--minimized"]).unwrap().minimized && parse(&["--shutter"]).unwrap().shutter);
+        for bad in [&["--connect"][..], &["--connect", "phone"], &["-x"]] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
     }
 }

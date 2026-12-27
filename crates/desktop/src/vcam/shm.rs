@@ -122,13 +122,113 @@ pub fn run(out: &Arc<Output>) {
     }
 }
 
+/// Звук с телефона для фильтра-микрофона. Память создаётся, когда микрофон впервые включён.
+pub fn run_microphone(out: &Arc<Output>) {
+    let mut writer: Option<AudioWriter> = None;
+    while !out.stopped() {
+        std::thread::sleep(Duration::from_millis(5));
+        let on = out.microphone();
+        if on && writer.is_none() {
+            writer = match AudioWriter::new() {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    crate::log!("microphone: {e}");
+                    return;
+                }
+            };
+        }
+        if let Some(w) = &mut writer {
+            w.write(&out.audio.take(), !on);
+        }
+    }
+}
+
+struct AudioWriter {
+    map: HANDLE,
+    view: MEMORY_MAPPED_VIEW_ADDRESS,
+    written: i64,
+}
+
+impl AudioWriter {
+    fn new() -> windows::core::Result<Self> {
+        // SAFETY: обычные вызовы WinAPI; размер отображения — audio::MAP_SIZE.
+        unsafe {
+            let map = CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                None,
+                PAGE_READWRITE,
+                0,
+                audio::MAP_SIZE as u32,
+                &HSTRING::from(audio::MAP_NAME),
+            )?;
+            let view = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, audio::MAP_SIZE);
+            if view.Value.is_null() {
+                let e = windows::core::Error::from_thread();
+                let _ = CloseHandle(map);
+                return Err(e);
+            }
+            // Память пережила прошлый запуск, если микрофон открыт: читатели помнят свою позицию.
+            let hdr = view.Value.cast::<audio::AudioHeader>();
+            let old = ptr::read_volatile(hdr);
+            let written = if old.magic == audio::MAGIC { old.written.max(0) & !1 } else { 0 };
+            let header = audio::AudioHeader {
+                magic: audio::MAGIC,
+                rate: wificam_core::proto::AUDIO_RATE as i32,
+                channels: 1,
+                bits: 16,
+                muted: 0,
+                reserved: 0,
+                written,
+                read: written,
+            };
+            ptr::write_volatile(hdr, header);
+            Ok(Self { map, view, written })
+        }
+    }
+
+    fn write(&mut self, samples: &[i16], muted: bool) {
+        let hdr = self.view.Value.cast::<audio::AudioHeader>();
+        let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        // SAFETY: отображение принадлежит нам, позиция берётся по модулю размера кольца;
+        // `written` публикуется после данных.
+        unsafe {
+            ptr::write_volatile(ptr::addr_of_mut!((*hdr).muted), muted as i32);
+            if muted || bytes.is_empty() || bytes.len() > audio::CAPACITY / 2 {
+                return;
+            }
+            let ring = hdr.cast::<u8>().add(audio::HEADER_SIZE);
+            let at = self.written as usize % audio::CAPACITY;
+            let first = bytes.len().min(audio::CAPACITY - at);
+            ptr::copy_nonoverlapping(bytes.as_ptr(), ring.add(at), first);
+            ptr::copy_nonoverlapping(bytes.as_ptr().add(first), ring, bytes.len() - first);
+            self.written += bytes.len() as i64;
+            AtomicI64::from_ptr(ptr::addr_of_mut!((*hdr).written)).store(self.written, Ordering::Release);
+        }
+    }
+}
+
+impl Drop for AudioWriter {
+    fn drop(&mut self) {
+        self.write(&[], true);
+        // SAFETY: получены в new() и освобождаются один раз.
+        unsafe {
+            let _ = UnmapViewOfFile(self.view);
+            let _ = CloseHandle(self.map);
+        }
+    }
+}
+
+/// Установлены ли оба фильтра: у версий до 1.4 микрофона не было.
 fn filter_registered() -> bool {
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::System::Registry::*;
-    const CLSID: &str = "{8E1B7C4A-6D2F-4A93-B5C8-1F7E9D3A2B64}";
+    const CAMERA: &str = "{8E1B7C4A-6D2F-4A93-B5C8-1F7E9D3A2B64}";
+    const MICROPHONE: &str = "{C7A1E5B2-3F4D-4B8E-9A6C-2D5E8F1B7C4A}";
     [
-        format!("CLSID\\{{860BB310-5D01-11d0-BD3B-00A0C911CE86}}\\Instance\\{CLSID}"),
-        format!("CLSID\\{CLSID}\\InprocServer32"),
+        format!("CLSID\\{{860BB310-5D01-11d0-BD3B-00A0C911CE86}}\\Instance\\{CAMERA}"),
+        format!("CLSID\\{CAMERA}\\InprocServer32"),
+        format!("CLSID\\{{33D9A762-90C8-11d0-BD43-00A0C911CE86}}\\Instance\\{MICROPHONE}"),
+        format!("CLSID\\{MICROPHONE}\\InprocServer32"),
     ]
     .iter()
     .all(|key| {

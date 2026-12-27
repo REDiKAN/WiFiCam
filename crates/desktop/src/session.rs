@@ -4,17 +4,22 @@ use crate::client::{Client, Event, EventSink};
 use crate::decoder;
 use crate::discovery::{parse_address, Discovery, Phone};
 use crate::pipeline::Pipeline;
-use crate::settings::{Resolution, Settings};
+use crate::saver::Saver;
+use crate::settings::{Resolution, SaverAction, Settings};
+use crate::stats::{Adaptive, Stats};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wificam_core::geometry::displayed_to_raw;
 use wificam_core::lang::Lang;
-use wificam_core::proto::{CameraSide, Codec, Control, Hello, Status, STATE_DISCONNECTED};
+use wificam_core::proto::{Audio, CameraSide, Codec, Control, Hello, Power, Status, STATE_DISCONNECTED};
 
 const RETRY_DELAY: Duration = Duration::from_millis(1200);
 const ZOOM_SEND_DELAY: Duration = Duration::from_millis(300);
+const SAVE_DELAY: Duration = Duration::from_millis(500);
 const EXPOSURE_SEND_DELAY: Duration = Duration::from_millis(150);
+/// Сведения о батарее приходят каждые две секунды; старше этого — устарели.
+const POWER_FRESH: Duration = Duration::from_secs(20);
 /// Насколько зум может отличаться от пресета, чтобы пресет считался активным.
 const ZOOM_PRESET_TOLERANCE: f64 = 0.05;
 
@@ -123,6 +128,20 @@ pub enum CodecSupport {
     NotOnPhone,
 }
 
+/// Параметры потока, запрошенные у телефона.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Request {
+    size: (u32, u32),
+    pub fps: u32,
+    pub bitrate: u32,
+    codec: Codec,
+    /// Качество снижено ради батареи.
+    reduced: bool,
+}
+
+const REDUCED_SIZE: (u32, u32) = (1280, 720);
+const REDUCED_BITRATE: u32 = 2_500_000;
+
 pub struct Session {
     pub lang: Lang,
     pub settings: Settings,
@@ -145,6 +164,19 @@ pub struct Session {
     /// Телефон меняет битрейт без переподключения.
     live_bitrate: bool,
     bitrate_send: Debounce,
+    /// Ползунки и поля ввода меняются часто, а файл достаточно записать один раз.
+    save_later: Debounce,
+    pub request: Request,
+    pub stats: Stats,
+    adaptive: Adaptive,
+    saver: Saver,
+    /// Что сейчас делается ради батареи.
+    pub saving: Option<SaverAction>,
+    /// Телефон остановил съёмку по нашей просьбе.
+    paused: bool,
+    power: Option<(Instant, Power)>,
+    pub audio: Audio,
+    last_status: Status,
     pub zoom: Zoom,
     pub exposure: Exposure,
     pub torch: Torch,
@@ -177,6 +209,8 @@ impl Session {
         };
         let pipeline = Arc::new(Pipeline::default());
         pipeline.set_mirror(settings.mirror_for(camera));
+        pipeline.set_overlay(&settings.overlay);
+        pipeline.audio.set_muted(settings.mic_muted || !settings.audio_enabled);
         Self {
             lang,
             pipeline,
@@ -193,6 +227,16 @@ impl Session {
             phone_sizes: None,
             live_bitrate: false,
             bitrate_send: Debounce::default(),
+            save_later: Debounce::default(),
+            request: Request { size: (0, 0), fps: 0, bitrate: 0, codec: Codec::H264, reduced: false },
+            stats: Stats::default(),
+            adaptive: Adaptive::new(Instant::now()),
+            saver: Saver::default(),
+            saving: None,
+            paused: false,
+            power: None,
+            audio: Audio::default(),
+            last_status: Status::default(),
             zoom: Zoom::default(),
             exposure: Exposure::default(),
             torch: Torch::default(),
@@ -238,12 +282,60 @@ impl Session {
         }
         if self.bitrate_send.take_due() {
             self.save();
-            if self.live_bitrate {
-                self.send(Control::SetBitrate { bitrate: self.settings.bitrate() });
+            if self.request.reduced {
+                // действует свой битрейт; выбранный понадобится после восстановления
+            } else if self.live_bitrate {
+                self.request.bitrate = self.settings.bitrate();
+                self.adaptive = Adaptive::new(Instant::now());
+                self.send(Control::SetBitrate { bitrate: self.request.bitrate });
             } else {
                 self.reconnect();
             }
         }
+        if self.save_later.take_due() {
+            self.save();
+        }
+        let now = Instant::now();
+        if self.streaming && self.stats.sample(now, self.pipeline.counters()) {
+            self.adapt(now);
+        }
+    }
+
+    fn adapt(&mut self, now: Instant) {
+        if !(self.settings.adaptive_bitrate && self.live_bitrate) {
+            return;
+        }
+        let (expected, configured) = (self.expected_fps(), self.request.bitrate);
+        if let Some(bitrate) = self.adaptive.step(now, &self.stats, expected, configured) {
+            self.send(Control::SetBitrate { bitrate });
+        }
+    }
+
+    pub fn expected_fps(&self) -> f64 {
+        let (w, h) = self.request.size;
+        let sizes = self.phone_sizes.iter().flatten();
+        let max = sizes.filter(|s| (s.0, s.1) == (w, h)).map(|s| s.2).next().unwrap_or(60);
+        self.request.fps.min(max) as f64
+    }
+
+    /// Битрейт, который сейчас должен держать телефон.
+    pub fn target_bitrate(&self) -> u32 {
+        self.adaptive.bitrate(self.request.bitrate)
+    }
+
+    fn wanted(&self) -> Request {
+        let s = &self.settings;
+        let (size, bitrate) = (s.resolution.size(), s.bitrate());
+        if self.saving == Some(SaverAction::Reduce) {
+            return Request {
+                size: if size.0 < REDUCED_SIZE.0 { size } else { REDUCED_SIZE },
+                fps: s.fps.min(30),
+                bitrate: bitrate.min(REDUCED_BITRATE),
+                codec: Codec::H264,
+                reduced: true,
+            };
+        }
+        Request { size, fps: s.fps, bitrate, codec: self.wanted_codec(), reduced: false }
     }
 
     /// Ползунок ещё не отправлен — `tick` нужно вызвать скоро.
@@ -263,14 +355,15 @@ impl Session {
         self.link = Link::Connecting;
         self.active_camera = self.camera;
         self.hello_camera = self.camera;
-        let (width, height) = self.settings.resolution.size();
+        self.request = self.wanted();
+        let (width, height) = self.request.size;
         let hello = Hello {
             width,
             height,
-            fps: self.settings.fps,
-            bitrate: self.settings.bitrate(),
+            fps: self.request.fps,
+            bitrate: self.request.bitrate,
             camera: self.camera,
-            codec: self.wanted_codec(),
+            codec: self.request.codec,
             phone_disconnect: true,
             ..Hello::default()
         };
@@ -295,8 +388,21 @@ impl Session {
         self.phone_codecs = None;
         self.phone_sizes = None;
         self.live_bitrate = false;
+        self.paused = false;
+        self.power = None;
+        self.audio = Audio::default();
+        self.stats = Stats::default();
+        self.last_status = Status::default();
         self.reset_controls();
         self.pipeline.reset();
+    }
+
+    /// Отключение по желанию пользователя: в следующий раз всё начинается заново.
+    fn stop(&mut self) {
+        self.want_connected = false;
+        self.saver = Saver::default();
+        self.saving = None;
+        self.disconnect();
     }
 
     fn reset_controls(&mut self) {
@@ -319,8 +425,9 @@ impl Session {
                 if self.hello_camera != self.camera {
                     self.send(Control::SetCamera { camera: self.camera });
                 }
+                self.send_audio();
             }
-            Event::Status(st) => self.on_status(st),
+            Event::Status(st) => self.on_status(*st),
             Event::Error(e) => {
                 crate::log!("error: {e}");
                 self.last_error = Some(e);
@@ -335,11 +442,15 @@ impl Session {
     }
 
     fn on_status(&mut self, st: Status) {
-        crate::log!("status: {st:?}");
+        // заряд и температура приходят постоянно, в журнале они не нужны
+        let brief = Status { power: Power::default(), ..st.clone() };
+        if brief != self.last_status {
+            crate::log!("status: {brief:?}");
+            self.last_status = brief;
+        }
         if st.state == STATE_DISCONNECTED {
             // на телефоне нажали «Отключить»: само не переподключается, только по кнопке
-            self.want_connected = false;
-            self.disconnect();
+            self.stop();
             self.last_error =
                 Some(self.lang.pick("Отключено с телефона.", "Disconnected from the phone.").into());
             return;
@@ -350,13 +461,22 @@ impl Session {
             }
             self.active_camera = cam;
         }
-        self.active_codec = st.codec.unwrap_or_default();
-        self.phone_codecs = Some(st.codecs.clone().unwrap_or_else(|| vec![Codec::H264]));
-        self.streaming = st.state == "streaming";
-        self.live_bitrate = st.bitrate.is_some();
+        // версия 1.4 не перечисляет кодеки и размеры, но узнаётся по полю paused
+        let v1_4 = st.paused.is_some();
+        self.active_codec = st.codec.unwrap_or_else(|| self.pipeline.codec());
+        self.phone_codecs = Some(st.codecs.clone().unwrap_or_else(|| match v1_4 {
+            true => vec![Codec::H264, Codec::H265],
+            false => vec![Codec::H264],
+        }));
+        let was_streaming = std::mem::replace(&mut self.streaming, st.state == "streaming");
+        if self.streaming && !was_streaming {
+            self.stats = Stats::default();
+            self.adaptive = Adaptive::new(Instant::now());
+        }
+        self.live_bitrate = st.bitrate.is_some() || v1_4;
         if self.streaming {
-            // версии без этого поля умеют только 720p и 1080p при 30 к/с
-            let old = || vec![(1280, 720, 30), (1920, 1080, 30)];
+            // версии без этого поля умеют только 720p и 1080p, а 60 к/с — только 1.2–1.4 в 720p
+            let old = || vec![(1280, 720, if v1_4 { 60 } else { 30 }), (1920, 1080, 30)];
             self.phone_sizes = Some(st.sizes.clone().unwrap_or_else(old));
         }
         self.last_error = if self.streaming { None } else { st.error.clone().or(self.last_error.take()) };
@@ -365,12 +485,94 @@ impl Session {
         self.torch.on = self.torch.available && st.torch.unwrap_or(false);
         self.exposure.apply(&st);
         self.zoom.apply(&st);
+        self.audio = st.audio;
+        if st.power != Power::default() {
+            self.power = Some((Instant::now(), st.power));
+            self.save_battery();
+        }
+    }
+
+    /// Последние данные о батарее, если они не устарели.
+    pub fn power(&self) -> Option<&Power> {
+        self.power.as_ref().filter(|(at, _)| at.elapsed() < POWER_FRESH).map(|(_, p)| p)
+    }
+
+    pub fn saver(&self) -> &Saver {
+        &self.saver
+    }
+
+    /// Снижает качество, ставит съёмку на паузу или возвращает всё обратно.
+    fn save_battery(&mut self) {
+        let Some((_, power)) = &self.power else { return };
+        let action = self.saver.update(&self.settings, power);
+        if action != self.saving {
+            crate::log!("battery saver: {:?} -> {action:?} ({:?})", self.saving, self.saver);
+            self.saving = action;
+        }
+        let pause = action == Some(SaverAction::Pause);
+        // на паузе качество неважно; переподключение включило бы камеру
+        if !pause && self.request.reduced != (action == Some(SaverAction::Reduce)) {
+            self.reconnect();
+        } else if pause != self.paused {
+            self.paused = pause;
+            self.send(Control::SetPaused { paused: pause });
+            if pause {
+                self.streaming = false;
+                self.pipeline.frames.clear();
+            }
+        }
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
+    fn send_audio(&self) {
+        let s = &self.settings;
+        self.send(Control::SetAudio { enabled: s.audio_enabled && !s.mic_muted, source: s.audio_source });
+    }
+
+    /// Меняет настройки и применяет те, что действуют сразу.
+    pub fn update_settings(&mut self, change: impl FnOnce(&mut Settings)) {
+        let old = self.settings.clone();
+        change(&mut self.settings);
+        if self.settings == old {
+            return;
+        }
+        self.save_later.touch(SAVE_DELAY);
+        let s = &self.settings;
+        if s.overlay != old.overlay {
+            self.pipeline.set_overlay(&s.overlay);
+        }
+        if s.language != old.language {
+            self.lang = s.language.lang();
+        }
+        if s.mirror_for(self.camera) != old.mirror_for(self.camera) {
+            self.pipeline.set_mirror(s.mirror_for(self.camera));
+        }
+        let audio = |s: &Settings| (s.audio_enabled && !s.mic_muted, s.audio_source);
+        if audio(s) != audio(&old) {
+            self.pipeline.audio.set_muted(!audio(s).0);
+            self.send_audio();
+        }
+        if old.adaptive_bitrate && !s.adaptive_bitrate && self.target_bitrate() != self.request.bitrate {
+            self.send(Control::SetBitrate { bitrate: self.request.bitrate });
+            self.adaptive = Adaptive::new(Instant::now());
+        }
+        self.save_battery();
     }
 
     fn send(&self, cmd: Control) {
         if let Some(c) = self.client.as_ref().filter(|_| self.link == Link::Connected) {
             crate::log!("send {cmd:?}");
             c.send(&cmd);
+        }
+    }
+
+    /// Записывает отложенные настройки перед выходом.
+    pub fn flush(&mut self) {
+        if self.save_later.0.take().is_some() {
+            self.save();
         }
     }
 
@@ -412,8 +614,7 @@ impl Session {
 
     pub fn toggle_connection(&mut self) {
         if self.want_connected {
-            self.want_connected = false;
-            self.disconnect();
+            self.stop();
         } else if self.target_phone().is_some() {
             self.want_connected = true;
             self.last_error = None;
@@ -500,18 +701,6 @@ impl Session {
         } else {
             CodecSupport::Yes
         }
-    }
-
-    pub fn set_default_camera(&mut self, camera: CameraSide) {
-        self.settings.default_camera = camera;
-        self.save();
-    }
-
-    pub fn set_default_mirror(&mut self, front: bool, back: bool) {
-        self.settings.mirror_front = front;
-        self.settings.mirror_back = back;
-        self.save();
-        self.pipeline.set_mirror(self.settings.mirror_for(self.camera));
     }
 
     pub fn can_torch(&self) -> bool {
@@ -623,6 +812,7 @@ mod tests {
         let hello: Hello = serde_json::from_slice(&hello).unwrap();
         assert_eq!((kind, hello.width, hello.camera), (MSG_HELLO, 1920, CameraSide::Front));
         tick_until(&mut s, "connected", |s| s.link == Link::Connected);
+        assert_eq!(command(&mut phone), Control::SetAudio { enabled: true, source: AudioSource::Mic });
 
         // до первого STATUS управление недоступно
         assert!(!s.can_zoom() && !s.can_expose() && !s.can_torch());
@@ -669,6 +859,7 @@ mod tests {
         tick_until(&mut s, "connected again", |s| s.link == Link::Connected);
         s.toggle_connection();
         phone.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert!(matches!(command(&mut phone), Control::SetAudio { .. }));
         assert_eq!(phone.read(&mut [0; 16]).unwrap(), 0);
         s.tick();
         assert_eq!((s.link, s.want_connected), (Link::Idle, false));
@@ -696,6 +887,77 @@ mod tests {
         s.toggle_connection();
         s.tick();
         assert_eq!((s.link, s.last_error.is_none()), (Link::Connecting, true));
+    }
+
+    fn accept(listener: &TcpListener) -> (TcpStream, Hello) {
+        let (mut phone, _) = listener.accept().unwrap();
+        phone.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let (_, hello) = read_message(&mut phone, 10_000).unwrap();
+        (phone, serde_json::from_slice(&hello).unwrap())
+    }
+
+    /// Телефон версии 1.4: без списка кодеков, с батареей.
+    fn power(battery: i32, temp: f64) -> String {
+        format!(
+            r#"{{"state":"streaming","camera":"front","paused":false,"battery":{battery},
+                "charging":false,"batteryTemp":{temp},"thermal":"none","audioActive":true}}"#
+        )
+    }
+
+    #[test]
+    fn battery_saver() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut s = session(listener.local_addr().unwrap());
+        s.settings.overheat_action = SaverAction::Pause;
+        s.tick();
+        let (mut phone, _) = accept(&listener);
+        status(&mut phone, &power(50, 30.0));
+        tick_until(&mut s, "streaming", |s| s.streaming);
+        assert_eq!((s.saving, s.power().unwrap().battery), (None, Some(50)));
+        if decoder::supports(Codec::Av1) {
+            assert_eq!(s.codec_support(Codec::Av1), CodecSupport::NotOnPhone);
+        }
+
+        // мало заряда — переподключение с меньшим качеством
+        status(&mut phone, &power(15, 30.0));
+        tick_until(&mut s, "reduced", |s| s.saving == Some(SaverAction::Reduce));
+        s.tick();
+        let (mut phone, hello) = accept(&listener);
+        assert_eq!((hello.width, hello.fps, hello.bitrate), (1280, 30, 2_500_000));
+        status(&mut phone, &power(15, 30.0));
+        tick_until(&mut s, "streaming reduced", |s| s.streaming);
+        assert_eq!(s.settings.resolution, Resolution::P1080, "выбор пользователя не меняется");
+        assert!(matches!(command(&mut phone), Control::SetAudio { .. }));
+
+        // перегрев — пауза в том же соединении
+        status(&mut phone, &power(15, 50.0));
+        tick_until(&mut s, "paused", |s| s.paused());
+        assert_eq!(command(&mut phone), Control::SetPaused { paused: true });
+        status(&mut phone, r#"{"state":"paused","paused":true,"battery":80,"batteryTemp":45}"#);
+        status(&mut phone, r#"{"state":"paused","paused":true,"battery":80,"batteryTemp":30}"#);
+
+        // всё в порядке — обычное качество
+        tick_until(&mut s, "restored", |s| s.saving.is_none());
+        s.tick();
+        let (_phone, hello) = accept(&listener);
+        assert_eq!((hello.width, s.paused()), (1920, false));
+    }
+
+    #[test]
+    fn sound_settings_reach_the_phone() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut s = session(listener.local_addr().unwrap());
+        s.update_settings(|s| s.mic_muted = true);
+        s.tick();
+        let (mut phone, _) = accept(&listener);
+        tick_until(&mut s, "connected", |s| s.link == Link::Connected);
+        assert_eq!(command(&mut phone), Control::SetAudio { enabled: false, source: AudioSource::Mic });
+        s.update_settings(|s| (s.mic_muted, s.audio_source) = (false, AudioSource::MicSystem));
+        assert_eq!(command(&mut phone), Control::SetAudio { enabled: true, source: AudioSource::MicSystem });
+        // без изменений ничего не отправляется
+        s.update_settings(|_| ());
+        s.update_settings(|s| s.audio_enabled = false);
+        assert_eq!(command(&mut phone), Control::SetAudio { enabled: false, source: AudioSource::MicSystem });
     }
 
     #[test]

@@ -1,13 +1,15 @@
 //! Окно приложения.
 
-use crate::client::EventSink;
 use crate::discovery::Phone;
+use crate::engine::{Action, Engine, Snapshot};
 use crate::session::{CodecSupport, Link, Session};
-use crate::settings::{Resolution, Settings, FPS};
+use crate::settings::{Resolution, FPS};
+use crate::settings_ui::{saver_notice, sound_card, Page};
 use crate::tools::Tools;
-use crate::vcam::{Cameras, Problem};
+use crate::update;
+use crate::vcam::Problem;
 use eframe::egui::*;
-use std::sync::{mpsc, Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use wificam_core::convert::nv12_to_rgba_scaled;
 use wificam_core::geometry::fit_rect;
@@ -49,19 +51,27 @@ const PANEL_WIDTH: f32 = 600.0;
 /// Один столбец справа в высоком окне.
 const SIDE_WIDTH: f32 = 304.0;
 const CARD_GAP: f32 = 10.0;
+/// Кнопки и строка статистики под превью.
+const BAR_HEIGHT: f32 = 58.0;
 const MARGIN: i8 = 16;
 /// Столько ждём второй щелчок, прежде чем считать первый одиночным (как в egui).
 const DOUBLE_CLICK: Duration = Duration::from_millis(300);
 const ZOOM_WHEEL_STEP: f64 = 0.25;
+/// Меньшие значения выставляет только автоматика.
+const SLIDER_MIN_BITRATE: u32 = 1_000_000;
 
 pub struct App {
     session: Arc<Mutex<Session>>,
     /// Нет в тестах интерфейса.
-    cameras: Option<Cameras>,
+    engine: Option<Arc<Engine>>,
     preview: Preview,
     tools: Tools,
     /// Поле ввода адреса открыто.
     address: Option<Address>,
+    /// Открытая страница настроек.
+    settings: Option<Page>,
+    /// Нажата кнопка снимка: он делается, когда сессия уже не заблокирована.
+    snapshot: bool,
     /// Высота карточек под превью и добавка к коротким столбцам — из прошлого кадра.
     below: f32,
     stretch: [f32; 2],
@@ -72,10 +82,10 @@ enum Card {
     Phone,
     Camera,
     Rotation,
-    Settings,
     Zoom,
     Focus,
     Video,
+    Sound,
 }
 
 /// В высоком окне видео занимает почти всю ширину, а часть карточек уходит под него.
@@ -100,57 +110,26 @@ struct Preview {
 }
 
 impl App {
-    pub fn start(ctx: &Context, lang: Lang, manual: Option<Phone>) -> Self {
-        let settings = Settings::load();
-        let size = settings.resolution.size();
-        let (tx, rx) = mpsc::channel();
-        let wake = {
-            let ctx = ctx.clone();
-            Arc::new(move || ctx.request_repaint())
-        };
-        let session = Session::new(settings, lang, manual, EventSink { tx, wake }, rx);
-        let frames = session.pipeline.frames.clone();
-        let cameras = Cameras::start(frames.clone(), size);
-        let app = Self::new(ctx, session, Some(cameras));
-
-        spawn("session", Arc::downgrade(&app.session), |session| {
-            session.lock().unwrap().tick();
-            std::thread::sleep(Duration::from_millis(50));
-        });
-        let (ctx, mut seen) = (ctx.clone(), 0);
-        spawn("repaint", Arc::downgrade(&frames), move |frames| {
-            if frames.wait_newer(&mut seen, Duration::from_millis(250)) {
-                ctx.request_repaint();
-            }
-        });
-        app
+    pub fn start(ctx: &Context, engine: Arc<Engine>) -> Self {
+        engine.window.attach(Some(ctx.clone()));
+        Self::new(ctx, engine.session.clone(), Some(engine))
     }
 
-    fn new(ctx: &Context, session: Session, cameras: Option<Cameras>) -> Self {
+    fn new(ctx: &Context, session: Arc<Mutex<Session>>, engine: Option<Arc<Engine>>) -> Self {
         apply_theme(ctx);
+        let lang = session.lock().unwrap().lang;
         Self {
-            tools: Tools::new(session.lang),
-            session: Arc::new(Mutex::new(session)),
-            cameras,
+            tools: Tools::new(lang),
+            session,
+            engine,
             preview: Preview::default(),
             address: None,
+            settings: None,
+            snapshot: false,
             below: 330.0,
             stretch: [0.0; 2],
         }
     }
-}
-
-/// Поток, живущий, пока жив объект. Сессия идёт в таком потоке, а не в кадрах интерфейса:
-/// скрытое окно не перерисовывается, а переподключаться к телефону всё равно нужно.
-fn spawn<T: Send + Sync + 'static>(name: &str, target: Weak<T>, mut step: impl FnMut(&T) + Send + 'static) {
-    std::thread::Builder::new()
-        .name(name.into())
-        .spawn(move || {
-            while let Some(t) = target.upgrade() {
-                step(&t);
-            }
-        })
-        .expect("spawn thread");
 }
 
 impl eframe::App for App {
@@ -158,14 +137,15 @@ impl eframe::App for App {
         let session = self.session.clone();
         let mut s = session.lock().unwrap();
         s.tick();
-        let mut problem = None;
-        if let Some(c) = &self.cameras {
-            c.output.set_size(s.settings.resolution.size());
-            c.output.set_fps(s.settings.fps);
-            problem = c.output.problem();
+        let engine = self.engine.clone();
+        let problem = engine.as_ref().and_then(|e| e.cameras.output.problem());
+        if engine.as_ref().is_some_and(|e| e.window.take_settings_request()) && self.settings.is_none() {
+            self.settings = Some(Page::new());
         }
+        self.tools.set_lang(s.lang);
         let window = ui.available_size();
-        let tall = is_tall(window);
+        // страница настроек рассчитана на широкую панель
+        let tall = is_tall(window) && self.settings.is_none();
         let panel = if tall { SIDE_WIDTH } else { PANEL_WIDTH };
         Panel::right(if tall { "side" } else { "controls" })
             .exact_size(panel + 2.0 * MARGIN as f32)
@@ -173,26 +153,38 @@ impl eframe::App for App {
             .show_separator_line(false)
             .frame(Frame::new().fill(WINDOW).inner_margin(Margin { left: 0, ..Margin::same(MARGIN) }))
             .show(ui, |ui| {
-                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    self.controls(ui, &mut s, tall, problem);
+                let id = if self.settings.is_some() { "settings" } else { "main" };
+                ScrollArea::vertical().id_salt(id).auto_shrink(false).show(ui, |ui| {
+                    if let Some(page) = &mut self.settings {
+                        if !page.show(ui, &mut s, engine.as_deref()) {
+                            self.settings = None;
+                        }
+                    } else {
+                        self.controls(ui, &mut s, tall, problem);
+                    }
                 });
             });
         CentralPanel::default().frame(Frame::new().fill(WINDOW).inner_margin(MARGIN)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = CARD_GAP;
+            let below = BAR_HEIGHT + CARD_GAP + if tall { self.below + CARD_GAP } else { 0.0 };
+            let size = vec2(ui.available_width(), (ui.available_height() - below).max(200.0));
+            ui.allocate_ui(size, |ui| self.preview.show(ui, &mut s));
+            self.bar(ui, &mut s, engine.as_deref());
             if !tall {
-                self.preview.show(ui, &mut s);
                 return;
             }
-            ui.spacing_mut().item_spacing.y = CARD_GAP;
-            let size = vec2(ui.available_width(), (ui.available_height() - self.below - CARD_GAP).max(200.0));
-            ui.allocate_ui(size, |ui| self.preview.show(ui, &mut s));
-            let top = ui.cursor().top();
-            self.columns(ui, &mut s, [&[Card::Video], &[Card::Focus, Card::Rotation]]);
-            let below = ui.min_rect().bottom() - top;
+            let cards = [&[Card::Video][..], &[Card::Focus, Card::Rotation]];
+            let below = ui.scope(|ui| self.columns(ui, &mut s, cards)).response.rect.height();
             if (below - self.below).abs() > 0.5 {
                 self.below = below;
                 ui.ctx().request_repaint();
             }
         });
+        if let Some(e) = engine.filter(|_| std::mem::take(&mut self.snapshot)) {
+            drop(s);
+            e.act(Action::Snapshot);
+            s = session.lock().unwrap();
+        }
         let next = if s.has_pending() || self.preview.pending_focus.is_some() { 30 } else { 250 };
         ui.ctx().request_repaint_after(Duration::from_millis(next));
     }
@@ -314,7 +306,7 @@ pub fn primary(ui: &mut Ui, text: &str, enabled: bool, height: f32) -> bool {
 }
 
 /// Ползунок со значением справа; возвращает новое значение, если его сдвинули.
-fn slider(
+pub fn slider(
     ui: &mut Ui,
     name: &str,
     enabled: bool,
@@ -341,7 +333,7 @@ fn slider(
     .then(|| ((v / step).round() * step).clamp(range.0, range.1))
 }
 
-fn camera_label(lang: Lang, camera: CameraSide) -> &'static str {
+pub fn camera_label(lang: Lang, camera: CameraSide) -> &'static str {
     match camera {
         CameraSide::Back => lang.pick("Основная", "Back"),
         CameraSide::Front => lang.pick("Фронтальная", "Front"),
@@ -357,20 +349,20 @@ impl App {
             Card::Phone => l.pick("ТЕЛЕФОН", "PHONE"),
             Card::Camera => l.pick("КАМЕРА И ЗЕРКАЛО", "CAMERA AND MIRROR"),
             Card::Rotation => l.pick("ПОВОРОТ И ОРИЕНТАЦИЯ", "ROTATION"),
-            Card::Settings => l.pick("НАСТРОЙКИ", "SETTINGS"),
             Card::Zoom => l.pick("ЗУМ И ОБЪЕКТИВ", "ZOOM AND LENS"),
             Card::Focus => l.pick("ФОКУС И ЭКСПОЗИЦИЯ", "FOCUS AND EXPOSURE"),
             Card::Video => l.pick("ВИДЕО", "VIDEO"),
+            Card::Sound => l.pick("ЗВУК С ТЕЛЕФОНА", "PHONE SOUND"),
         };
         card(ui, title, |ui| {
             match which {
                 Card::Phone => phone_card(ui, s, &mut self.address),
                 Card::Camera => camera_card(ui, s),
                 Card::Rotation => rotation_card(ui, s),
-                Card::Settings => settings_card(ui, s),
                 Card::Zoom => zoom_card(ui, s),
                 Card::Focus => focus_card(ui, s),
                 Card::Video => video_card(ui, s),
+                Card::Sound => sound_card(ui, s),
             }
             ui.expand_to_include_y(ui.min_rect().bottom() + stretch);
         });
@@ -407,14 +399,25 @@ impl App {
                 .color(MUTED),
         );
         ui.add_space(6.0);
+        if let Some(text) = saver_notice(s) {
+            warning(ui, |ui, color| {
+                ui.label(RichText::new(text).size(12.0).color(color));
+            });
+        }
+        let updates = self.engine.as_ref().map(|e| e.updates.state());
+        if let Some(update::State::Available { version, url }) = updates {
+            warning(ui, |ui, _| {
+                ui.hyperlink_to(format!("{} {version}", l.pick("Вышла версия", "New version:")), url);
+            });
+        }
         if tall {
             ui.spacing_mut().item_spacing.y = CARD_GAP;
-            for c in [Card::Phone, Card::Camera, Card::Zoom, Card::Settings] {
+            for c in [Card::Phone, Card::Camera, Card::Zoom, Card::Sound] {
                 self.card(ui, s, c, 0.0);
             }
         } else {
             let left = [Card::Phone, Card::Camera, Card::Rotation, Card::Zoom];
-            self.columns(ui, s, [&left, &[Card::Video, Card::Focus, Card::Settings]]);
+            self.columns(ui, s, [&left, &[Card::Video, Card::Focus, Card::Sound]]);
             ui.add_space(CARD_GAP - ui.spacing().item_spacing.y);
         }
         self.tools.show(ui, problem);
@@ -427,6 +430,80 @@ impl App {
             ),
         );
     }
+}
+
+impl App {
+    /// Кнопки и статистика под превью.
+    fn bar(&mut self, ui: &mut Ui, s: &mut Session, engine: Option<&Engine>) {
+        let l = s.lang;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            let snapshot = match engine.and_then(|e| e.snapshot_note()) {
+                Some(Snapshot::Copied) => l.pick("Скопировано ✓", "Copied ✓"),
+                Some(Snapshot::NoFrame) => l.pick("Нет кадра", "No picture"),
+                Some(Snapshot::Failed) => l.pick("Не удалось", "Failed"),
+                None => l.pick("Снимок", "Snapshot"),
+            };
+            let audible = s.settings.audio_enabled && !s.settings.mic_muted;
+            let buttons = [
+                (
+                    l.pick("Шторка", "Shutter"),
+                    s.pipeline.shutter(),
+                    true,
+                    l.pick(
+                        "Чёрный кадр вместо картинки, соединение не прерывается",
+                        "A black picture instead of the video, the connection stays",
+                    ),
+                ),
+                (
+                    snapshot,
+                    false,
+                    engine.is_some(),
+                    l.pick("Скопировать кадр в буфер обмена", "Copy the picture to the clipboard"),
+                ),
+                (
+                    l.pick("Микрофон", "Microphone"),
+                    audible,
+                    true,
+                    l.pick("Передавать звук с телефона", "Send sound from the phone"),
+                ),
+                (l.pick("Настройки", "Settings"), self.settings.is_some(), true, ""),
+            ];
+            match toggles(ui, buttons) {
+                Some(0) => s.pipeline.set_shutter(!s.pipeline.shutter()),
+                Some(1) => self.snapshot = true,
+                Some(2) => s.update_settings(|s| (s.audio_enabled, s.mic_muted) = (true, audible)),
+                Some(_) => {
+                    self.settings = if self.settings.is_some() { None } else { Some(Page::new()) };
+                }
+                None => {}
+            }
+            let text = statistics(s);
+            ui.add(Label::new(RichText::new(text).size(12.0).color(MUTED)).truncate());
+        });
+    }
+}
+
+fn statistics(s: &Session) -> String {
+    let l = s.lang;
+    if !s.streaming || s.stats.fps == 0.0 {
+        return l.pick("Статистика появится при трансляции.", "Statistics appear while streaming.").into();
+    }
+    let (st, mbit) = (&s.stats, l.pick("Мбит/с", "Mbit/s"));
+    format!(
+        "{:.0} {} · {:.1} {mbit} · {} {:.0} {} · {} {:.0} % · {} {:.1} {mbit} ({})",
+        st.fps,
+        l.pick("к/с", "fps"),
+        st.bitrate / 1e6,
+        l.pick("обработка", "processing"),
+        st.decode_ms,
+        l.pick("мс", "ms"),
+        l.pick("потери", "loss"),
+        st.loss(s.expected_fps()),
+        l.pick("цель", "target"),
+        s.target_bitrate() as f64 / 1e6,
+        s.active_codec.label(),
+    )
 }
 
 fn phone_card(ui: &mut Ui, s: &mut Session, address: &mut Option<Address>) {
@@ -661,7 +738,7 @@ fn bitrate_row(ui: &mut Ui, s: &mut Session) {
     let mbit = |bits: u32| bits as f64 / 1e6;
     let value = mbit(s.settings.bitrate());
     let text = format!("{value:.1} {}", l.pick("Мбит/с", "Mbit/s"));
-    let range = (mbit(BITRATE_RANGE.0), mbit(BITRATE_RANGE.1));
+    let range = (mbit(SLIDER_MIN_BITRATE), mbit(BITRATE_RANGE.1));
     if let Some(v) = slider(ui, name, true, value, range, 0.5, &text) {
         s.set_bitrate(Some((v * 1e6) as u32));
     }
@@ -701,34 +778,6 @@ fn codec_row(ui: &mut Ui, s: &mut Session) {
     }
 }
 
-fn settings_card(ui: &mut Ui, s: &mut Session) {
-    let l = s.lang;
-    caption(ui, l.pick("Камера при запуске", "Camera at startup"));
-    let sides = [CameraSide::Front, CameraSide::Back];
-    if let Some(i) =
-        toggles(ui, sides.map(|c| (camera_label(l, c), s.settings.default_camera == c, true, "")))
-    {
-        s.set_default_camera(sides[i]);
-    }
-    caption(
-        ui,
-        l.pick(
-            "Зеркало по умолчанию (при переключении камеры)",
-            "Mirror by default (when switching cameras)",
-        ),
-    );
-    let (mut front, mut back) = (s.settings.mirror_front, s.settings.mirror_back);
-    let changed = ui
-        .horizontal(|ui| {
-            ui.checkbox(&mut front, camera_label(l, CameraSide::Front)).changed()
-                | ui.checkbox(&mut back, camera_label(l, CameraSide::Back)).changed()
-        })
-        .inner;
-    if changed {
-        s.set_default_mirror(front, back);
-    }
-}
-
 // ---------------------------------------------------------------- состояние
 
 struct Description {
@@ -740,7 +789,7 @@ struct Description {
 fn stream_info(s: &Session) -> Option<String> {
     let (w, h) = s.pipeline.frames.size().filter(|_| s.link == Link::Connected)?;
     let codec = s.active_codec.label();
-    Some(format!("{w}×{h} · {} {} · {codec}", s.pipeline.fps(), s.lang.pick("к/с", "fps")))
+    Some(format!("{w}×{h} · {} {} · {codec}", s.stats.fps.round(), s.lang.pick("к/с", "fps")))
 }
 
 fn describe(s: &Session) -> Description {
@@ -785,6 +834,15 @@ fn describe(s: &Session) -> Description {
             };
             d(l.pick("Трансляция", "Streaming"), GREEN, detail)
         }
+        Link::Connected if s.paused() => d(
+            l.pick("Пауза", "Paused"),
+            YELLOW,
+            l.pick(
+                "Камера выключена, чтобы сберечь телефон. Она включится сама.",
+                "The camera is off to protect the phone. It turns back on by itself.",
+            )
+            .into(),
+        ),
         Link::Connected => d(
             l.pick("Подключено", "Connected"),
             YELLOW,
@@ -934,9 +992,11 @@ fn badge(ui: &Ui, pos: Pos2, anchor: Align2, text: &str, dot: Option<Color32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::EventSink;
     use crate::settings::Settings;
     use egui_kittest::kittest::{NodeT, Queryable};
     use egui_kittest::Harness;
+    use std::sync::mpsc;
 
     fn harness(lang: Lang) -> Harness<'static, App> {
         Harness::builder().with_size([1320.0, 880.0]).build_eframe(move |cc| {
@@ -944,7 +1004,7 @@ mod tests {
             let sink = EventSink { tx, wake: Arc::new(|| {}) };
             let mut session = Session::new(Settings::default(), lang, None, sink, rx);
             session.persist = false;
-            App::new(&cc.egui_ctx, session, None)
+            App::new(&cc.egui_ctx, Arc::new(Mutex::new(session)), None)
         })
     }
 
@@ -1085,7 +1145,7 @@ mod tests {
         let window = [w.parse::<f32>().unwrap(), h.parse().unwrap()];
         let addr = crate::discovery::parse_address(&std::env::var("WIFICAM_PHONE").unwrap()).unwrap();
         let mut h = Harness::builder().with_size(window).build_eframe(move |cc| {
-            let app = App::start(&cc.egui_ctx, Lang::Ru, Some(Phone::manual(addr)));
+            let app = App::start(&cc.egui_ctx, Engine::start(Some(Phone::manual(addr))));
             let mut s = app.session.lock().unwrap();
             s.persist = false;
             let var = |name: &str| std::env::var(name).unwrap_or_default();
@@ -1096,15 +1156,24 @@ mod tests {
             app
         });
         let seconds = std::env::var("WIFICAM_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(4);
-        let end = Instant::now() + Duration::from_secs(seconds);
-        while Instant::now() < end {
-            h.step();
-            std::thread::sleep(Duration::from_millis(15));
+        let run = |h: &mut Harness<App>, time| {
+            let end = Instant::now() + time;
+            while Instant::now() < end {
+                h.step();
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        };
+        run(&mut h, Duration::from_secs(seconds));
+        // WIFICAM_CLICK="Настройки,Оверлеи" — нажать кнопки перед снимком
+        for label in std::env::var("WIFICAM_CLICK").unwrap_or_default().split(',').filter(|l| !l.is_empty()) {
+            h.get_by_label(label).click();
+            run(&mut h, Duration::from_millis(500));
         }
         std::fs::write(std::env::var("WIFICAM_SHOT").unwrap(), h.render().unwrap().into_raw()).unwrap();
         let s = h.state().session.lock().unwrap();
         assert!(s.streaming && !s.has_pending());
-        println!("{} {:?} {} fps", s.active_codec.label(), s.pipeline.frames.size(), s.pipeline.fps());
-        assert!(s.pipeline.fps() > 0 && s.last_error.is_none(), "{:?}", s.last_error);
+        println!("{} {:?} {} fps", s.active_codec.label(), s.pipeline.frames.size(), s.stats.fps);
+        println!("{} | sound {:?} | {:?}", statistics(&s), s.pipeline.audio.level(), s.audio);
+        assert!(s.stats.fps > 0.0 && s.last_error.is_none(), "{:?}", s.last_error);
     }
 }

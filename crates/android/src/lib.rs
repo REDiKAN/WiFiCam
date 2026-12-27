@@ -8,6 +8,7 @@ mod java;
 mod screen;
 mod server;
 mod service;
+mod sound;
 
 use android_activity::input::{InputEvent, MotionAction};
 use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
@@ -89,7 +90,10 @@ impl App {
     /// `false` — Activity уничтожается.
     fn on_event(&mut self, event: MainEvent) -> bool {
         match event {
-            MainEvent::Start => self.visible = true,
+            MainEvent::Start => {
+                self.visible = true;
+                service::set_visible(true);
+            }
             MainEvent::Resume { .. } => {
                 service::set_focused(&self.app, false);
                 self.check_permission();
@@ -101,6 +105,7 @@ impl App {
             MainEvent::LostFocus => service::set_focused(&self.app, false),
             MainEvent::Stop => {
                 self.visible = false;
+                service::set_visible(false);
                 service::set_focused(&self.app, false);
                 service::window_hidden();
             }
@@ -143,7 +148,11 @@ impl App {
     }
 
     fn check_permission(&mut self) {
-        if java::has_camera_permission(&self.app) {
+        let camera = java::has_permission(&self.app, java::CAMERA);
+        // микрофон необязателен, но после обновления с прежней версии его ещё не спрашивали
+        let ask =
+            self.permission == Permission::Unknown && !java::has_permission(&self.app, java::MICROPHONE);
+        if camera && !ask {
             self.permission = Permission::Granted;
             self.start_server();
         } else {
@@ -160,7 +169,12 @@ impl App {
     }
 
     fn start_server(&mut self) {
-        if service::running() || !self.visible {
+        if !self.visible {
+            return;
+        }
+        if service::running() {
+            java::start_service(&self.app); // микрофон могли разрешить только что
+            service::set_visible(true);
             return;
         }
         let name = java::device_name(&self.app);
@@ -303,6 +317,13 @@ impl App {
             CameraSide::Front => l.pick("фронтальная", "front"),
         };
         let (cam_label, pc_label) = l.pick(("Камера", "ПК"), ("Camera", "Computer"));
+        if ui.paused {
+            return (
+                l.pick("Пауза (экономия батареи)", "Paused (battery saver)").into(),
+                YELLOW,
+                format!("{}\n{pc_label}: {pc}", l.pick("Камера выключена", "The camera is off")),
+            );
+        }
         match (ui.streaming, &ui.error) {
             (Some((w, h)), _) => (
                 l.pick("Трансляция", "Streaming").into(),

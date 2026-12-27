@@ -1,7 +1,7 @@
 //! Проверка в настоящем графе DirectShow (работает и под Wine).
 
-use crate::format::{Format, Pixel, FORMATS};
-use crate::{filter, FILTER_NAME, PIN_NAME};
+use crate::format::{Format, Media, Pixel, CHUNK_BYTES, FORMATS};
+use crate::{filter, Kind, PIN_NAME};
 use std::ffi::c_void;
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
@@ -121,8 +121,8 @@ fn pin(f: &IBaseFilter, direction: PIN_DIRECTION) -> IPin {
     panic!("no such pin");
 }
 
-/// Прогоняет граф «камера → SampleGrabber → пустой приёмник» и возвращает последний кадр.
-fn capture(camera: &IBaseFilter, format: Format) -> Result<Vec<u8>> {
+/// Прогоняет граф «источник → SampleGrabber → пустой приёмник» и возвращает образцы.
+fn capture(camera: &IBaseFilter, format: Media, count: usize) -> Result<Vec<Vec<u8>>> {
     unsafe {
         let graph: IGraphBuilder = CoCreateInstance(&CLSID_FilterGraph, None, CLSCTX_INPROC_SERVER)?;
         let grabber: IBaseFilter = CoCreateInstance(&SAMPLE_GRABBER, None, CLSCTX_INPROC_SERVER)?;
@@ -145,14 +145,17 @@ fn capture(camera: &IBaseFilter, format: Format) -> Result<Vec<u8>> {
         control.Run()?;
         let started = Instant::now();
         let frames: Vec<_> =
-            (0..10).map(|_| rx.recv_timeout(Duration::from_secs(5)).expect("frame")).collect();
+            (0..count).map(|_| rx.recv_timeout(Duration::from_secs(5)).expect("frame")).collect();
         let elapsed = started.elapsed();
-        assert!(elapsed > Duration::from_millis(250), "слишком быстро: {elapsed:?}");
+        // темп реального времени: первый образец приходит сразу
+        let wanted = Duration::from_nanos(format.duration() as u64 * 100) * (count as u32 - 1);
+        assert!(elapsed > wanted * 8 / 10, "слишком быстро: {elapsed:?}");
+        assert!(elapsed < wanted * 2 + Duration::from_millis(300), "слишком медленно: {elapsed:?}");
         control.Stop()?;
         graph.Disconnect(&out)?;
         assert!(out.ConnectedTo().is_err_and(|e| e.code() == VFW_E_NOT_CONNECTED));
         graph.RemoveFilter(camera)?;
-        Ok(frames.into_iter().last().unwrap())
+        Ok(frames)
     }
 }
 
@@ -176,7 +179,8 @@ fn every_format_in_graph() {
     com();
     let _source = Source::new(1920, 1080);
     for f in FORMATS {
-        check(&capture(&filter::create().unwrap(), f).unwrap(), f);
+        let frames = capture(&filter::create(Kind::Camera).unwrap(), Media::Video(f), 20).unwrap();
+        check(frames.last().unwrap(), f);
     }
 }
 
@@ -184,7 +188,8 @@ fn every_format_in_graph() {
 fn black_without_source() {
     let _guard = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     com();
-    let data = capture(&filter::create().unwrap(), FORMATS[1]).unwrap();
+    let frames = capture(&filter::create(Kind::Camera).unwrap(), Media::Video(FORMATS[1]), 10).unwrap();
+    let data = frames.last().unwrap();
     let luma = 1280 * 720;
     assert!(data[..luma].iter().all(|&b| b == 16) && data[luma..].iter().all(|&b| b == 128));
 }
@@ -193,7 +198,7 @@ fn black_without_source() {
 fn pin_and_filter_interfaces() {
     com();
     unsafe {
-        let f = filter::create().unwrap();
+        let f = filter::create(Kind::Camera).unwrap();
         assert!(f.FindPin(w!("Output")).is_ok() && f.FindPin(w!("Input")).is_err());
         let pin = self::pin(&f, PINDIR_OUTPUT);
         assert!(f.cast::<IMediaFilter>().is_ok() && f.cast::<IPersist>().is_ok());
@@ -211,7 +216,8 @@ fn pin_and_filter_interfaces() {
             let mut mt = std::ptr::null_mut();
             let mut caps = VIDEO_STREAM_CONFIG_CAPS::default();
             config.GetStreamCaps(i as i32, &mut mt, (&raw mut caps).cast()).unwrap();
-            assert_eq!(Format::matching(mt), Some(*f));
+            assert_eq!(Media::matching(Kind::Camera, mt), Some(Media::Video(*f)));
+            assert_eq!(Media::matching(Kind::Microphone, mt), None);
             assert_eq!(caps.MaxOutputSize.cx, f.width);
             CoTaskMemFree(Some((*mt).pbFormat.cast()));
             CoTaskMemFree(Some(mt.cast()));
@@ -239,31 +245,190 @@ fn pin_and_filter_interfaces() {
     }
 }
 
-/// Находит камеру так же, как Discord: по имени в списке устройств видеозахвата.
+/// Приложение-источник звука: счётчик отсчётов, чтобы были видны пропуски и повторы.
+struct Sound(HANDLE, MEMORY_MAPPED_VIEW_ADDRESS, i64);
+
+impl Sound {
+    fn new() -> Self {
+        unsafe {
+            let name = HSTRING::from(audio::MAP_NAME);
+            let size = audio::MAP_SIZE as u32;
+            let map = CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, size, &name).unwrap();
+            let view = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, audio::MAP_SIZE);
+            // запись недалеко от конца кольца: чтение должно перейти через край
+            let written = audio::CAPACITY as i64 - 4000;
+            view.Value.cast::<audio::AudioHeader>().write(audio::AudioHeader {
+                magic: audio::MAGIC,
+                rate: 48_000,
+                channels: 1,
+                bits: 16,
+                muted: 0,
+                reserved: 0,
+                written,
+                read: 0,
+            });
+            Self(map, view, written)
+        }
+    }
+
+    fn push(&mut self, bytes: usize) {
+        unsafe {
+            let header = self.1.Value.cast::<audio::AudioHeader>();
+            for i in (self.2..self.2 + bytes as i64).step_by(2) {
+                let at = header.cast::<u8>().add(audio::HEADER_SIZE + i as usize % audio::CAPACITY);
+                at.cast::<i16>().write((i / 2 % 30_000 + 1) as i16);
+            }
+            self.2 += bytes as i64;
+            (&raw mut (*header).written).write_volatile(self.2);
+        }
+    }
+
+    fn mute(&self, on: bool) {
+        unsafe { (&raw mut (*self.1.Value.cast::<audio::AudioHeader>()).muted).write_volatile(on as i32) }
+    }
+}
+
+impl Drop for Sound {
+    fn drop(&mut self) {
+        unsafe {
+            (*self.1.Value.cast::<audio::AudioHeader>()).magic = 0;
+            let _ = UnmapViewOfFile(self.1);
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+fn samples(chunks: &[Vec<u8>]) -> Vec<i16> {
+    chunks
+        .iter()
+        .flatten()
+        .copied()
+        .collect::<Vec<_>>()
+        .chunks(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect()
+}
+
+/// Звук идёт подряд, без пропусков и повторов.
+fn check_sound(microphone: &IBaseFilter) {
+    let (tx, rx) = mpsc::channel::<()>();
+    let feeder = std::thread::spawn(move || {
+        let mut sound = Sound::new();
+        // запас побольше: под нагрузкой потоки просыпаются неравномерно
+        sound.push(CHUNK_BYTES * 6);
+        let start = Instant::now();
+        let mut n = 0;
+        while rx.try_recv() == Err(mpsc::TryRecvError::Empty) {
+            while start.elapsed().as_millis() / 20 > n {
+                sound.push(CHUNK_BYTES);
+                n += 1;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    let chunks = capture(microphone, Media::Audio, 40).unwrap();
+    drop(tx);
+    feeder.join().unwrap();
+    assert!(chunks.iter().all(|c| c.len() == CHUNK_BYTES));
+    let all = samples(&chunks);
+    let sound: Vec<i16> = all.iter().copied().skip_while(|s| *s == 0).collect();
+    assert!(sound.len() > all.len() / 2, "{} of {}", sound.len(), all.len());
+    let breaks = sound.windows(2).filter(|w| w[1] as i32 != w[0] as i32 % 30_000 + 1).count();
+    assert!(breaks <= 1, "{breaks} разрывов");
+}
+
 #[test]
-#[ignore = "сначала зарегистрируйте DLL: regsvr32 WiFiCamVirtualCam.dll"]
-fn registered_camera() {
+fn microphone_in_graph() {
     let _guard = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     com();
-    let _source = Source::new(1280, 720);
+    check_sound(&filter::create(Kind::Microphone).unwrap());
+    // без приложения — тишина в том же темпе
+    let quiet = capture(&filter::create(Kind::Microphone).unwrap(), Media::Audio, 10).unwrap();
+    assert!(quiet.iter().flatten().all(|b| *b == 0));
+}
+
+#[test]
+fn sound_buffering() {
+    use crate::reader::AudioReader;
+    let _guard = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sound = Sound::new();
+    let mut r = AudioReader::default();
+    let mut read = || {
+        let mut b = vec![1; CHUNK_BYTES];
+        r.fill(&mut b);
+        samples(&[b])
+    };
+    read(); // подключился к живому краю
+    sound.push(CHUNK_BYTES * 2);
+    assert!(read().iter().all(|s| *s == 0), "запас ещё не накоплен");
+    sound.push(CHUNK_BYTES);
+    let first = (0..3).map(|_| read()).collect::<Vec<_>>().concat();
+    assert!(first.windows(2).all(|w| w[1] == w[0] + 1) && first[0] != 0);
+    assert!(read().iter().all(|s| *s == 0));
+    // отставший читатель догоняет
+    sound.push(CHUNK_BYTES * 20);
+    let start = sound.2 - CHUNK_BYTES as i64 * 3;
+    assert_eq!(read()[0], (start / 2 % 30_000 + 1) as i16);
+    sound.mute(true);
+    assert!(read().iter().all(|s| *s == 0));
+}
+
+#[test]
+fn microphone_interfaces() {
+    com();
+    unsafe {
+        let f = filter::create(Kind::Microphone).unwrap();
+        assert_eq!(f.cast::<IPersist>().unwrap().GetClassID(), Ok(Kind::Microphone.clsid()));
+        let config: IAMStreamConfig = pin(&f, PINDIR_OUTPUT).cast().unwrap();
+        let (mut count, mut size) = (0, 0);
+        config.GetNumberOfCapabilities(&mut count, &mut size).unwrap();
+        assert_eq!((count, size as usize), (1, size_of::<AUDIO_STREAM_CONFIG_CAPS>()));
+        let mut mt = std::ptr::null_mut();
+        let mut caps = AUDIO_STREAM_CONFIG_CAPS::default();
+        config.GetStreamCaps(0, &mut mt, (&raw mut caps).cast()).unwrap();
+        assert_eq!((caps.MaximumChannels, caps.MaximumSampleFrequency), (1, 48_000));
+        assert_eq!(Media::matching(Kind::Microphone, mt), Some(Media::Audio));
+        assert_eq!(Media::matching(Kind::Camera, mt), None);
+        config.SetFormat(mt).unwrap();
+        CoTaskMemFree(Some((*mt).pbFormat.cast()));
+        CoTaskMemFree(Some(mt.cast()));
+    }
+}
+
+/// Находит устройства так же, как другие программы: по имени в списке нужной категории.
+fn registered(kind: Kind) -> IBaseFilter {
+    let category = match kind {
+        Kind::Camera => CLSID_VideoInputDeviceCategory,
+        Kind::Microphone => CLSID_AudioInputDeviceCategory,
+    };
     unsafe {
         let devices: ICreateDevEnum =
             CoCreateInstance(&CLSID_SystemDeviceEnum, None, CLSCTX_INPROC_SERVER).unwrap();
         let mut list = None;
-        devices.CreateClassEnumerator(&CLSID_VideoInputDeviceCategory, &mut list, 0).unwrap();
-        let list = list.expect("no video devices");
+        devices.CreateClassEnumerator(&category, &mut list, 0).unwrap();
+        let list = list.expect("no devices");
         let mut item = [None];
         while list.Next(&mut item, None) == S_OK {
             let moniker: IMoniker = item[0].take().unwrap();
             let bag: IPropertyBag = moniker.BindToStorage(None, None).unwrap();
             let mut name = VARIANT::default();
             bag.Read(w!("FriendlyName"), &mut name, None).unwrap();
-            if name.to_string() == FILTER_NAME {
-                let camera: IBaseFilter = moniker.BindToObject(None, None).unwrap();
-                check(&capture(&camera, FORMATS[1]).unwrap(), FORMATS[1]);
-                return;
+            if name.to_string() == kind.name() {
+                return moniker.BindToObject(None, None).unwrap();
             }
         }
     }
-    panic!("камера не найдена");
+    panic!("{} не найден", kind.name());
+}
+
+#[test]
+#[ignore = "сначала зарегистрируйте DLL: regsvr32 WiFiCamVirtualCam.dll"]
+fn registered_devices() {
+    let _guard = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    com();
+    let _source = Source::new(1280, 720);
+    let frames = capture(&registered(Kind::Camera), Media::Video(FORMATS[1]), 10).unwrap();
+    check(frames.last().unwrap(), FORMATS[1]);
+    check_sound(&registered(Kind::Microphone));
 }

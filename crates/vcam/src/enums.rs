@@ -1,7 +1,7 @@
 //! Перечислители пинов и типов данных.
 
-use crate::format::{Format, FORMATS};
-use crate::Alive;
+use crate::format::Media;
+use crate::{Alive, Kind};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use windows::Win32::Foundation::{E_POINTER, S_FALSE, S_OK};
 use windows::Win32::Media::DirectShow::*;
@@ -63,7 +63,7 @@ impl IEnumPins_Impl for EnumPins_Impl {
 
 #[implement(IEnumMediaTypes, Agile = false)]
 pub struct EnumMediaTypes {
-    formats: Vec<Format>,
+    formats: Vec<Media>,
     pos: AtomicUsize,
     _alive: Alive,
 }
@@ -71,12 +71,12 @@ pub struct EnumMediaTypes {
 impl EnumMediaTypes {
     /// Выбранный через SetFormat формат идёт первым: промежуточные фильтры
     /// пересоединяются с первым предложенным типом.
-    pub fn create(preferred: Format) -> IEnumMediaTypes {
-        let others = FORMATS.into_iter().filter(|f| *f != preferred);
+    pub fn create(kind: Kind, preferred: Media) -> IEnumMediaTypes {
+        let others = Media::all(kind).into_iter().filter(|f| *f != preferred);
         Self::with(std::iter::once(preferred).chain(others).collect(), 0)
     }
 
-    fn with(formats: Vec<Format>, pos: usize) -> IEnumMediaTypes {
+    fn with(formats: Vec<Media>, pos: usize) -> IEnumMediaTypes {
         Self { formats, pos: AtomicUsize::new(pos), _alive: Alive::new() }.into()
     }
 }

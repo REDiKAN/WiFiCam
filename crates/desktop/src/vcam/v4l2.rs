@@ -266,7 +266,7 @@ mod tests {
     #[ignore = "нужно устройство v4l2loopback"]
     fn live_v4l2_device() {
         let frames = Arc::new(FrameStore::default());
-        let cameras = Cameras::start(frames.clone(), (1280, 720));
+        let cameras = Cameras::start(frames.clone(), Default::default(), (1280, 720));
         std::thread::sleep(Duration::from_secs(1));
         assert_eq!(cameras.output.problem(), None);
 

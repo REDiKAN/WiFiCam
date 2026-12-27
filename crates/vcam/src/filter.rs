@@ -3,7 +3,7 @@
 use crate::enums::EnumPins;
 use crate::format::fixed_name;
 use crate::pin::Pin;
-use crate::{Alive, CLSID_WIFICAM, FILTER_NAME, PIN_NAME};
+use crate::{Alive, Kind, PIN_NAME};
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::sync::Mutex;
@@ -15,6 +15,7 @@ use windows_core::{implement, ComObject, Interface, Ref, Result, GUID, PCWSTR, P
 
 #[implement(IBaseFilter, Agile = false)]
 pub struct Filter {
+    kind: Kind,
     pin: ComObject<Pin>,
     state: Mutex<State>,
     _alive: Alive,
@@ -27,10 +28,10 @@ struct State {
     graph: *mut c_void,
 }
 
-pub fn create() -> Result<IBaseFilter> {
-    let pin = ComObject::new(Pin::new());
+pub fn create(kind: Kind) -> Result<IBaseFilter> {
+    let pin = ComObject::new(Pin::new(kind));
     let state = Mutex::new(State { state: State_Stopped, clock: None, graph: std::ptr::null_mut() });
-    let filter: IBaseFilter = Filter { pin: pin.clone(), state, _alive: Alive::new() }.into();
+    let filter: IBaseFilter = Filter { kind, pin: pin.clone(), state, _alive: Alive::new() }.into();
     pin.set_filter(&filter)?;
     Ok(filter)
 }
@@ -49,7 +50,7 @@ impl Filter {
 
 impl IPersist_Impl for Filter_Impl {
     fn GetClassID(&self) -> Result<GUID> {
-        Ok(CLSID_WIFICAM)
+        Ok(self.kind.clsid())
     }
 }
 
@@ -106,7 +107,10 @@ impl IBaseFilter_Impl for Filter_Impl {
         // SAFETY: граф жив, пока фильтр в нём состоит; clone увеличивает счётчик.
         unsafe {
             let graph = IFilterGraph::from_raw_borrowed(&graph).cloned();
-            info.write(FILTER_INFO { achName: fixed_name(FILTER_NAME), pGraph: ManuallyDrop::new(graph) });
+            info.write(FILTER_INFO {
+                achName: fixed_name(self.kind.name()),
+                pGraph: ManuallyDrop::new(graph),
+            });
         }
         Ok(())
     }

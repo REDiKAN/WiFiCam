@@ -175,7 +175,7 @@ mod tests {
         let mut nv12 = vec![200u8; W * H];
         nv12.extend([90u8, 160].repeat(W * H / 4));
         frames.publish(&mut nv12, W, H);
-        let _cameras = Cameras::start(frames, (W as u32, H as u32));
+        let _cameras = Cameras::start(frames, Default::default(), (W as u32, H as u32));
         std::thread::sleep(Duration::from_millis(500));
 
         pw::init();

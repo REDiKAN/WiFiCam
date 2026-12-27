@@ -18,7 +18,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub enum Event {
     Connected,
-    Status(Status),
+    Status(Box<Status>),
     /// Ошибка, о которой сообщил телефон или декодер; соединение остаётся.
     Error(String),
     /// Соединение не установлено или потеряно (не по нашей инициативе).
@@ -123,19 +123,31 @@ fn run(
 
     let mut reader = io::BufReader::with_capacity(1 << 18, stream);
     let mut decode_error = None;
+    // телефоны версий 1.x не сообщают кодек
+    let mut announced = false;
     loop {
         let (kind, payload) = read_message(&mut reader, MAX_VIDEO_LEN)?;
         let decoded = match kind {
             MSG_VIDEO => match parse_video(&payload) {
-                Some((key, data)) => pipeline.on_video(session, data, key),
+                Some((key, data)) => pipeline.on_video(session, data, key, video_pts(&payload)),
                 None => Ok(()),
             },
-            MSG_CONFIG => pipeline.on_config(session, &payload),
+            MSG_CONFIG => pipeline.on_config(session, &payload, announced),
+            MSG_AUDIO_CONFIG => pipeline.audio.on_config(session, &payload),
+            MSG_AUDIO => {
+                if let Some((_, frame)) = parse_video(&payload) {
+                    pipeline.audio.on_audio(session, frame);
+                }
+                Ok(())
+            }
             MSG_STATUS => {
                 if let Ok(st) = serde_json::from_slice::<Status>(&payload) {
                     // здесь, а не в интерфейсе: порядок относительно видео важен
-                    pipeline.set_codec(session, st.codec.unwrap_or_default());
-                    events.send(session, Event::Status(st));
+                    if let Some(codec) = st.codec {
+                        announced = true;
+                        pipeline.set_codec(session, codec);
+                    }
+                    events.send(session, Event::Status(Box::new(st)));
                 }
                 Ok(())
             }

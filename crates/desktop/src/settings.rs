@@ -1,9 +1,11 @@
-//! Настройки приложения. Формат файла совместим с версией 1.x (C#).
+//! Настройки приложения. Формат файла совместим с версиями 1.x (C#).
 
+use crate::overlay::OverlaySettings;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
-use wificam_core::proto::{CameraSide, Codec, BITRATE_RANGE, SIZES};
+use wificam_core::lang::Lang;
+use wificam_core::proto::{AudioSource, CameraSide, Codec, BITRATE_RANGE, SIZES};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "String", into = "&'static str")]
@@ -53,6 +55,63 @@ impl Resolution {
     }
 }
 
+/// Строковое значение настройки; незнакомое читается как значение по умолчанию.
+macro_rules! choice {
+    ($(#[$meta:meta])* $name:ident { $($(#[$vmeta:meta])* $variant:ident = $text:literal),* $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(from = "String", into = "&'static str")]
+        pub enum $name { $($(#[$vmeta])* $variant),* }
+
+        impl From<String> for $name {
+            fn from(s: String) -> Self {
+                match s.as_str() {
+                    $($text => Self::$variant,)*
+                    _ => Self::default(),
+                }
+            }
+        }
+
+        impl From<$name> for &'static str {
+            fn from(v: $name) -> Self {
+                match v { $($name::$variant => $text),* }
+            }
+        }
+    };
+}
+pub(crate) use choice;
+
+choice!(
+    /// Что делать при низком заряде или перегреве телефона. Порядок — от слабого к сильному.
+    #[derive(PartialOrd, Ord)]
+    SaverAction {
+        Notify = "notify",
+        #[default]
+        Reduce = "reduce",
+        Pause = "pause",
+    }
+);
+
+choice!(Language {
+    #[default]
+    System = "system",
+    Ru = "ru",
+    En = "en",
+});
+
+impl Language {
+    pub fn lang(self) -> Lang {
+        match self {
+            Self::System => Lang::from_locale(&sys_locale::get_locale().unwrap_or_default()),
+            Self::Ru => Lang::Ru,
+            Self::En => Lang::En,
+        }
+    }
+}
+
+pub const LOW_BATTERY: std::ops::RangeInclusive<i32> = 5..=50;
+pub const OVERHEAT: std::ops::RangeInclusive<i32> = 35..=60;
+
 pub const FPS: [u32; 4] = [15, 24, 30, 60];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -63,6 +122,8 @@ pub struct Settings {
     pub fps: u32,
     /// Бит/с; `None` — подбирается по размеру и частоте кадров.
     pub bitrate: Option<u32>,
+    /// Снижать битрейт, когда Wi-Fi не успевает.
+    pub adaptive_bitrate: bool,
     pub default_camera: CameraSide,
     pub mirror_front: bool,
     pub mirror_back: bool,
@@ -70,6 +131,31 @@ pub struct Settings {
     pub last_phone_name: Option<String>,
     /// Адрес, введённый вручную: телефон остаётся в списке и после перезапуска.
     pub manual_address: Option<String>,
+    /// Закрытое окно остаётся значком в трее.
+    pub minimize_to_tray: bool,
+    /// Пользователю уже сказали, что программа осталась в трее.
+    pub tray_hint_shown: bool,
+    /// Запускать при входе в систему.
+    #[serde(rename = "StartWithWindows")]
+    pub autostart: bool,
+    /// Глобальное сочетание клавиш для шторки. В Linux система спрашивает о нём пользователя,
+    /// поэтому включается только по кнопке.
+    pub global_shortcut: bool,
+    pub overlay: OverlaySettings,
+    pub power_saver_enabled: bool,
+    pub low_battery_percent: i32,
+    pub low_battery_action: SaverAction,
+    /// Не считать заряд низким, пока телефон заряжается.
+    pub ignore_charging: bool,
+    #[serde(rename = "OverheatTempC")]
+    pub overheat_temp: i32,
+    pub overheat_action: SaverAction,
+    pub audio_enabled: bool,
+    pub mic_muted: bool,
+    pub audio_source: AudioSource,
+    pub auto_update: bool,
+    /// Версия 1.x писала «ru» всегда, выбора языка в ней не было.
+    pub language: Language,
 }
 
 impl Default for Settings {
@@ -85,6 +171,23 @@ impl Default for Settings {
             last_phone_id: None,
             last_phone_name: None,
             manual_address: None,
+            adaptive_bitrate: true,
+            minimize_to_tray: true,
+            tray_hint_shown: false,
+            autostart: false,
+            global_shortcut: cfg!(windows),
+            overlay: OverlaySettings::default(),
+            power_saver_enabled: true,
+            low_battery_percent: 20,
+            low_battery_action: SaverAction::Reduce,
+            ignore_charging: true,
+            overheat_temp: 43,
+            overheat_action: SaverAction::Reduce,
+            audio_enabled: true,
+            mic_muted: false,
+            audio_source: AudioSource::Mic,
+            auto_update: true,
+            language: Language::System,
         }
     }
 }
@@ -113,8 +216,22 @@ impl Settings {
     pub fn load() -> Self {
         config_dir()
             .and_then(|d| fs::read(d.join("settings.json")).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .and_then(|b| Self::parse(&b))
             .unwrap_or_default()
+    }
+
+    fn parse(json: &[u8]) -> Option<Self> {
+        let mut value: serde_json::Value = serde_json::from_slice(json).ok()?;
+        // в 1.2–1.4 частота кадров была частью разрешения
+        if value.get("Resolution").and_then(|r| r.as_str()) == Some("720p60") {
+            value["Resolution"] = "720p".into();
+            value["Fps"] = 60.into();
+        }
+        let mut s: Self = serde_json::from_value(value).ok()?;
+        s.low_battery_percent = s.low_battery_percent.clamp(*LOW_BATTERY.start(), *LOW_BATTERY.end());
+        s.overheat_temp = s.overheat_temp.clamp(*OVERHEAT.start(), *OVERHEAT.end());
+        s.overlay.normalize();
+        Some(s)
     }
 
     pub fn save(&self) {
@@ -129,7 +246,10 @@ impl Settings {
     }
 
     pub fn bitrate(&self) -> u32 {
-        let auto = self.resolution.auto_bitrate();
+        let mut auto = self.resolution.auto_bitrate();
+        if self.codec != Codec::H264 {
+            auto = auto * 3 / 5; // при том же качестве
+        }
         self.bitrate
             .unwrap_or(if self.fps > 30 { auto * 3 / 2 } else { auto })
             .clamp(BITRATE_RANGE.0, BITRATE_RANGE.1)
@@ -146,6 +266,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::overlay::{ClockMode, FrameMode};
 
     #[test]
     fn reads_v1_file() {
@@ -160,6 +281,28 @@ mod tests {
         assert_eq!(s.last_phone_id.as_deref(), Some("abc"));
         assert_eq!((s.fps, s.bitrate()), (30, 3_000_000));
         assert_eq!(serde_json::from_str::<Settings>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
+    }
+
+    #[test]
+    fn reads_v1_4_file() {
+        let s = Settings::parse(
+            r#"{"Resolution":"720p60","Codec":"hevc","AdaptiveBitrate":false,"MinimizeToTray":false,
+                "StartWithWindows":true,"Overlay":{"ClockMode":"datetime","ClockX":500,"ShowName":true,
+                "NameText":"Анна","FrameMode":"frame9"},"LowBatteryPercent":1,"LowBatteryAction":"pause",
+                "OverheatTempC":50,"OverheatAction":"?","MicMuted":true,"AudioSource":"mic_system",
+                "Language":"ru"}"#
+                .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!((s.resolution, s.fps, s.codec), (Resolution::P720, 60, Codec::H265));
+        assert!(!s.adaptive_bitrate && !s.minimize_to_tray && s.autostart && s.mic_muted);
+        assert_eq!((s.low_battery_percent, s.low_battery_action), (5, SaverAction::Pause));
+        assert_eq!((s.overheat_temp, s.overheat_action), (50, SaverAction::Reduce));
+        assert_eq!((s.audio_source, s.language), (AudioSource::MicSystem, Language::Ru));
+        let o = &s.overlay;
+        assert_eq!((o.clock_mode, o.clock_x, o.name_text.as_str()), (ClockMode::DateTime, 100.0, "Анна"));
+        assert_eq!((o.frame_mode, o.name_y), (FrameMode::None, 70.0));
+        assert_eq!(Settings::parse(&serde_json::to_vec(&s).unwrap()), Some(s));
     }
 
     #[test]

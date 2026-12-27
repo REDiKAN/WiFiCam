@@ -1,6 +1,6 @@
-//! Чтение последнего кадра из разделяемой памяти и перевод в формат потребителя.
+//! Чтение последнего кадра и звука из разделяемой памяти.
 
-use crate::format::{Format, Pixel};
+use crate::format::{Format, Pixel, AUDIO_RATE};
 use std::ptr;
 use std::sync::atomic::{fence, Ordering};
 use std::time::Duration;
@@ -16,11 +16,11 @@ struct View {
 }
 
 impl View {
-    fn open() -> Option<Self> {
+    fn open(name: &str, size: usize) -> Option<Self> {
         // SAFETY: обычные вызовы WinAPI; дескриптор закрывается и при неудаче.
         unsafe {
-            let map = OpenFileMappingW(FILE_MAP_READ.0, false, &HSTRING::from(MAP_NAME)).ok()?;
-            let addr = MapViewOfFile(map, FILE_MAP_READ, 0, 0, MAP_SIZE);
+            let map = OpenFileMappingW(FILE_MAP_READ.0, false, &HSTRING::from(name)).ok()?;
+            let addr = MapViewOfFile(map, FILE_MAP_READ, 0, 0, size);
             if addr.Value.is_null() {
                 let _ = CloseHandle(map);
                 return None;
@@ -75,7 +75,7 @@ impl FrameReader {
     /// Копирует согласованный кадр в `self.frame`; `None`, если источник не передаёт видео.
     fn read(&mut self) -> Option<(usize, usize)> {
         if self.view.is_none() {
-            self.view = View::open();
+            self.view = View::open(MAP_NAME, MAP_SIZE);
         }
         let hdr = self.view.as_ref()?.addr.Value as *const FrameHeader;
         for _ in 0..20 {
@@ -109,5 +109,62 @@ impl FrameReader {
             std::thread::sleep(Duration::from_millis(1));
         }
         None
+    }
+}
+
+/// Запас, с которого начинается звук: скрывает неравномерность Wi-Fi.
+const TARGET_LAG: i64 = AUDIO_RATE as i64 * 2 * 60 / 1000;
+/// Больший запас — лишняя задержка.
+const MAX_LAG: i64 = AUDIO_RATE as i64 * 2 * 200 / 1000;
+
+/// Место чтения у каждого читателя своё, поэтому микрофон можно открыть в нескольких программах.
+#[derive(Default)]
+pub struct AudioReader {
+    view: Option<View>,
+    pos: i64,
+    playing: bool,
+}
+
+impl AudioReader {
+    /// Заполняет `dst` звуком; чего не хватает — тишина.
+    pub fn fill(&mut self, dst: &mut [u8]) {
+        let n = self.read(dst).unwrap_or(0);
+        dst[n..].fill(0);
+        self.playing = n == dst.len(); // иначе снова накопить запас
+    }
+
+    fn read(&mut self, dst: &mut [u8]) -> Option<usize> {
+        let opened = self.view.is_none();
+        if opened {
+            self.view = View::open(audio::MAP_NAME, audio::MAP_SIZE);
+        }
+        let hdr = self.view.as_ref()?.addr.Value as *const audio::AudioHeader;
+        // SAFETY: отображение размером MAP_SIZE живо; позиция берётся по модулю размера кольца.
+        unsafe {
+            let magic = ptr::read_volatile(ptr::addr_of!((*hdr).magic));
+            let muted = ptr::read_volatile(ptr::addr_of!((*hdr).muted));
+            let written = ptr::read_volatile(ptr::addr_of!((*hdr).written));
+            // новый читатель начинает с живого края, а не со старого звука
+            if opened || magic != audio::MAGIC || muted != 0 || written < self.pos {
+                self.pos = written.max(0);
+                return None;
+            }
+            fence(Ordering::SeqCst);
+            if written - self.pos > MAX_LAG {
+                self.pos = written - TARGET_LAG;
+            }
+            let ready = written - self.pos;
+            if !self.playing && ready < TARGET_LAG {
+                return None;
+            }
+            let n = (ready as usize).min(dst.len()) & !1;
+            let ring = hdr.cast::<u8>().add(audio::HEADER_SIZE);
+            let at = self.pos as usize % audio::CAPACITY;
+            let first = n.min(audio::CAPACITY - at);
+            ptr::copy_nonoverlapping(ring.add(at), dst.as_mut_ptr(), first);
+            ptr::copy_nonoverlapping(ring, dst.as_mut_ptr().add(first), n - first);
+            self.pos += n as i64;
+            Some(n)
+        }
     }
 }

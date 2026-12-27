@@ -7,6 +7,7 @@ mod platform;
 #[path = "windows.rs"]
 mod platform;
 
+pub mod autostart;
 pub mod menu;
 pub mod phone;
 
@@ -47,7 +48,7 @@ pub enum State {
 #[derive(Clone)]
 pub struct Setup {
     state: Arc<Mutex<State>>,
-    lang: Lang,
+    pub lang: Lang,
 }
 
 impl Setup {

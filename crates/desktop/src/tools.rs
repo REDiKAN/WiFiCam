@@ -31,6 +31,13 @@ impl Tools {
         }
     }
 
+    pub fn set_lang(&mut self, lang: Lang) {
+        if self.lang != lang {
+            self.lang = lang;
+            self.setup.lang = lang;
+        }
+    }
+
     pub fn open_phone_install(&mut self) {
         let l = self.lang;
         self.share = Some(match phone::load_apk() {
@@ -69,10 +76,17 @@ impl Tools {
             }
             match &camera {
                 Some(Problem::NotSetUp) => {
-                    let text = l.pick(
-                        "Другие программы пока не видят камеру: её нужно один раз добавить в систему.",
-                        "Other programs cannot see the camera yet: it has to be added to the system once.",
-                    );
+                    let text = if cfg!(windows) {
+                        l.pick(
+                            "Другие программы пока не видят камеру или микрофон: их нужно один раз добавить в систему.",
+                            "Other programs cannot see the camera or the microphone yet: they have to be added to the system once.",
+                        )
+                    } else {
+                        l.pick(
+                            "Другие программы пока не видят камеру: её нужно один раз добавить в систему.",
+                            "Other programs cannot see the camera yet: it has to be added to the system once.",
+                        )
+                    };
                     self.fixable(ui, text, l.pick("Настроить камеру", "Set up camera"), Task::Camera);
                 }
                 Some(Problem::Busy) => warning(ui, |ui, color| {

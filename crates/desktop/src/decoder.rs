@@ -1,4 +1,4 @@
-//! Видеодекодер на FFmpeg. В готовых сборках (`cargo xtask`) он встроен в программу, а при
+//! Декодеры видео и звука на FFmpeg. В готовых сборках (`cargo xtask`) он встроен в программу, а при
 //! обычном `cargo build` загружается из системы: подходят FFmpeg 4–9, заголовки не нужны.
 
 #[cfg(not(static_ffmpeg))]
@@ -15,6 +15,7 @@ const AVCODEC_MAJORS: std::ops::RangeInclusive<u32> = 58..=63;
 
 const AV_PKT_FLAG_KEY: c_int = 1;
 const AV_LOG_FATAL: c_int = 8;
+const SAMPLE_FLTP: c_int = 8;
 const PIX_YUV420P: c_int = 0;
 const PIX_YUVJ420P: c_int = 12;
 const PIX_NV12: c_int = 23;
@@ -158,7 +159,8 @@ fn find(api: &Api, codec: Codec) -> Option<NonNull<c_void>> {
         .find_map(|n| NonNull::new(unsafe { (api.avcodec_find_decoder_by_name)(n.as_ptr()) }.cast_mut()))
 }
 
-pub struct Decoder {
+/// Открытый декодер FFmpeg.
+struct Codecs {
     api: Api,
     ctx: NonNull<c_void>,
     pkt: NonNull<AVPacket>,
@@ -166,12 +168,16 @@ pub struct Decoder {
 }
 
 // SAFETY: контекст FFmpeg не привязан к потоку; одновременный доступ исключён через &mut self.
-unsafe impl Send for Decoder {}
+unsafe impl Send for Codecs {}
 
-impl Decoder {
-    pub fn new(kind: Codec) -> Result<Self, String> {
+impl Codecs {
+    fn open(
+        find: impl FnOnce(&Api) -> Option<NonNull<c_void>>,
+        name: &str,
+        threads: &CStr,
+    ) -> Result<Self, String> {
         let api = load_api()?;
-        let codec = find(&api, kind).ok_or_else(|| format!("no {} decoder", kind.label()))?;
+        let codec = find(&api).ok_or_else(|| format!("no {name} decoder"))?;
         let codec: *const c_void = codec.as_ptr();
         // SAFETY: последовательность вызовов соответствует документации libavcodec,
         // все указатели проверяются.
@@ -186,8 +192,7 @@ impl Decoder {
                 (api.av_dict_set)(opts, k.as_ptr(), v.as_ptr(), 0);
             };
             set(&mut opts, c"flags", c"low_delay");
-            // Потоки по кадрам добавили бы задержку. dav1d с low_delay её не добавляет.
-            set(&mut opts, c"threads", if kind == Codec::Av1 { c"4" } else { c"1" });
+            set(&mut opts, c"threads", threads);
             let rc = if ctx.is_null() { -1 } else { (api.avcodec_open2)(ctx, codec, &mut opts) };
             (api.av_dict_free)(&mut opts);
 
@@ -204,13 +209,13 @@ impl Decoder {
     }
 
     /// Сбрасывает состояние (смена камеры или параметров кодирования).
-    pub fn reset(&mut self) {
+    fn reset(&mut self) {
         // SAFETY: контекст открыт в new().
         unsafe { (self.api.avcodec_flush_buffers)(self.ctx.as_ptr()) }
     }
 
-    /// Декодирует кадр и вызывает `on_frame(кадр, ширина, высота)` для каждого кадра.
-    pub fn decode(&mut self, data: &[u8], keyframe: bool, mut on_frame: impl FnMut(Source, usize, usize)) {
+    /// Декодирует пакет и вызывает `on_frame` для каждого готового кадра.
+    fn decode(&mut self, data: &[u8], keyframe: bool, mut on_frame: impl FnMut(&AVFrame)) {
         let Ok(len) = c_int::try_from(data.len()) else { return };
         if len == 0 {
             return;
@@ -228,12 +233,62 @@ impl Decoder {
             (self.api.avcodec_send_packet)(ctx, pkt);
             (self.api.av_packet_unref)(pkt);
             while (self.api.avcodec_receive_frame)(ctx, frame) >= 0 {
-                if let Some((src, w, h)) = view(&*frame) {
-                    on_frame(src, w, h);
-                }
+                on_frame(&*frame);
                 (self.api.av_frame_unref)(frame);
             }
         }
+    }
+}
+
+pub struct Decoder(Codecs);
+
+impl Decoder {
+    pub fn new(kind: Codec) -> Result<Self, String> {
+        // Потоки по кадрам добавили бы задержку. dav1d с low_delay её не добавляет.
+        let threads = if kind == Codec::Av1 { c"4" } else { c"1" };
+        Codecs::open(|api| find(api, kind), kind.label(), threads).map(Self)
+    }
+
+    pub fn reset(&mut self) {
+        self.0.reset();
+    }
+
+    /// `on_frame(кадр, ширина, высота)` вызывается для каждого готового кадра.
+    pub fn decode(&mut self, data: &[u8], keyframe: bool, mut on_frame: impl FnMut(Source, usize, usize)) {
+        self.0.decode(data, keyframe, |f| {
+            // SAFETY: кадр получен от декодера и жив до конца вызова.
+            if let Some((src, w, h)) = unsafe { view(f) } {
+                on_frame(src, w, h);
+            }
+        });
+    }
+}
+
+/// AAC с заголовками ADTS → s16, моно.
+pub struct AudioDecoder(Codecs);
+
+impl AudioDecoder {
+    pub fn new() -> Result<Self, String> {
+        // SAFETY: функция только ищет имя в списке и возвращает статический объект.
+        let find = |api: &Api| {
+            NonNull::new(unsafe { (api.avcodec_find_decoder_by_name)(c"aac".as_ptr()) }.cast_mut())
+        };
+        Codecs::open(find, "AAC", c"1").map(Self)
+    }
+
+    pub fn decode(&mut self, data: &[u8], channels: u8, out: &mut Vec<i16>) {
+        self.0.decode(data, true, |f| {
+            let (Ok(n), SAMPLE_FLTP) = (usize::try_from(f.nb_samples), f.format) else { return };
+            let planes = &f.data[..channels.clamp(1, 2) as usize];
+            if n > 1 << 16 || planes.iter().any(|p| p.is_null()) {
+                return;
+            }
+            // SAFETY: в формате FLTP на каждый канал приходится nb_samples значений f32, а число
+            // каналов совпадает с указанным в заголовке ADTS, который мы сами и записали.
+            let sample = |i: usize| planes.iter().map(|p| unsafe { *p.cast::<f32>().add(i) }).sum::<f32>();
+            let scale = i16::MAX as f32 / planes.len() as f32;
+            out.extend((0..n).map(|i| (sample(i) * scale) as i16));
+        });
     }
 }
 
@@ -266,7 +321,7 @@ unsafe fn view(f: &AVFrame) -> Option<(Source<'_>, usize, usize)> {
     Some((src, w, h))
 }
 
-impl Drop for Decoder {
+impl Drop for Codecs {
     fn drop(&mut self) {
         let (mut ctx, mut pkt, mut frame) = (self.ctx.as_ptr(), self.pkt.as_ptr(), self.frame.as_ptr());
         // SAFETY: указатели получены в new() и освобождаются один раз.
@@ -290,5 +345,8 @@ mod tests {
             assert!(supports(codec), "{codec:?}");
             Decoder::new(codec).unwrap().decode(&[0, 0, 1, 2], true, |_, _, _| panic!("кадр из мусора"));
         }
+        let mut pcm = Vec::new();
+        AudioDecoder::new().unwrap().decode(&[1, 2, 3, 4, 5, 6, 7, 8], 1, &mut pcm);
+        assert!(pcm.is_empty());
     }
 }

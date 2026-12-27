@@ -171,7 +171,7 @@ fn build_lib(abi: &Abi, toolchain: &Path, release: bool) -> Result<PathBuf> {
     Ok(target_dir().join(abi.target).join(if release { "release" } else { "debug" }).join(LIB))
 }
 
-/// Единственный класс Java — служба: без него Android не даёт работать в фоне.
+/// Классы Java: служба, без которой Android не даёт работать в фоне, и окно с вопросом о звуке телефона.
 fn build_dex(tools: &Path, android_jar: &Path, work: &Path) -> Result<PathBuf> {
     let classes = work.join("classes");
     let package = classes.join("com/wificam");
@@ -181,13 +181,17 @@ fn build_dex(tools: &Path, android_jar: &Path, work: &Path) -> Result<PathBuf> {
         Some(java) => java.join("bin").join(exe("javac")),
         None => "javac".into(),
     };
+    let list = |dir: &Path, ext: &str| -> Result<Vec<PathBuf>> {
+        let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        Ok(entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == ext)).collect())
+    };
     exec(
         Command::new(javac)
             .args(["-encoding", "UTF-8", "--release", "11", "-Xlint:-options", "-classpath"])
             .arg(android_jar)
             .arg("-d")
             .arg(&classes)
-            .arg(root().join("crates/android/java/com/wificam/CameraService.java")),
+            .args(list(&root().join("crates/android/java/com/wificam"), "java")?),
     )?;
     exec(
         Command::new(tools.join(if cfg!(windows) { "d8.bat" } else { "d8" }))
@@ -195,7 +199,7 @@ fn build_dex(tools: &Path, android_jar: &Path, work: &Path) -> Result<PathBuf> {
             .arg(android_jar)
             .arg("--output")
             .arg(work)
-            .arg(package.join("CameraService.class")),
+            .args(list(&package, "class")?),
     )?;
     Ok(work.join("classes.dex"))
 }

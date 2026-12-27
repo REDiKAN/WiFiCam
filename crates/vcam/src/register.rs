@@ -1,19 +1,21 @@
 //! Регистрация в реестре. Ключи те же, что у версии 1.x.
 
-use crate::{module, CLSID_WIFICAM, FILTER_NAME};
+use crate::{module, Kind};
 use windows::Win32::Foundation::MAX_PATH;
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Registry::*;
 use windows_core::{Error, Result, HSTRING};
 
-/// Категория «Video Capture Sources».
-const CATEGORY: &str = "{860BB310-5D01-11d0-BD3B-00A0C911CE86}";
 /// MERIT_DO_NOT_USE: не перебиваем камеру по умолчанию в чужих приложениях.
 const MERIT: u32 = 0x0020_0000;
 
-fn keys() -> (String, String, String) {
-    let clsid = format!("{{{CLSID_WIFICAM:?}}}");
-    (format!("CLSID\\{clsid}"), format!("CLSID\\{CATEGORY}\\Instance\\{clsid}"), clsid)
+fn keys(kind: Kind) -> (String, String, String) {
+    let category = match kind {
+        Kind::Camera => "{860BB310-5D01-11d0-BD3B-00A0C911CE86}", // Video Capture Sources
+        Kind::Microphone => "{33D9A762-90C8-11d0-BD43-00A0C911CE86}", // Audio Capture Sources
+    };
+    let clsid = format!("{{{:?}}}", kind.clsid());
+    (format!("CLSID\\{clsid}"), format!("CLSID\\{category}\\Instance\\{clsid}"), clsid)
 }
 
 fn set(key: &str, name: &str, kind: REG_VALUE_TYPE, data: &[u8]) -> Result<()> {
@@ -51,20 +53,25 @@ pub fn register() -> Result<()> {
         return Err(Error::from_thread());
     }
     let path = String::from_utf16_lossy(&path[..len]);
-    let (class, instance, clsid) = keys();
-    let server = format!("{class}\\InprocServer32");
+    for kind in Kind::ALL {
+        let (class, instance, clsid) = keys(kind);
+        let server = format!("{class}\\InprocServer32");
 
-    set_string(&class, "", FILTER_NAME)?;
-    set_string(&server, "", &path)?;
-    set_string(&server, "ThreadingModel", "Both")?;
-    set_string(&instance, "CLSID", &clsid)?;
-    set_string(&instance, "FriendlyName", FILTER_NAME)?;
-    set(&instance, "Merit", REG_DWORD, &MERIT.to_le_bytes())
+        set_string(&class, "", kind.name())?;
+        set_string(&server, "", &path)?;
+        set_string(&server, "ThreadingModel", "Both")?;
+        set_string(&instance, "CLSID", &clsid)?;
+        set_string(&instance, "FriendlyName", kind.name())?;
+        set(&instance, "Merit", REG_DWORD, &MERIT.to_le_bytes())?;
+    }
+    Ok(())
 }
 
 pub fn unregister() {
-    let (class, instance, _) = keys();
-    for key in [instance, class] {
+    for key in Kind::ALL.into_iter().flat_map(|kind| {
+        let (class, instance, _) = keys(kind);
+        [instance, class]
+    }) {
         // SAFETY: удаляются только наши ключи; их отсутствие — не ошибка.
         unsafe {
             let _ = RegDeleteTreeW(HKEY_CLASSES_ROOT, &HSTRING::from(key));

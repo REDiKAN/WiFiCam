@@ -32,9 +32,13 @@ mod platform {
         replace(&std::env::current_exe()?, &bin)?;
         let entry = prefix.join("share/applications/wificam.desktop");
         fs::create_dir_all(entry.parent().unwrap())?;
-        // в Exec кавычки, обратная косая черта, $ и ` экранируются, % удваивается
-        let mut exec = String::new();
-        for c in bin.to_string_lossy().chars() {
+        fs::write(entry, DESKTOP.replace("Exec=wificam", &format!("Exec={}", exec_quoted(&bin))))
+    }
+
+    /// Путь для поля Exec: кавычки, обратная косая черта, $ и ` экранируются, % удваивается.
+    pub fn exec_quoted(path: &Path) -> String {
+        let mut exec = String::from('"');
+        for c in path.to_string_lossy().chars() {
             match c {
                 '"' | '`' | '$' => exec.extend(['\\', '\\', c]),
                 '\\' => exec.push_str("\\\\\\\\"),
@@ -42,7 +46,7 @@ mod platform {
                 c => exec.push(c),
             }
         }
-        fs::write(entry, DESKTOP.replace("Exec=wificam", &format!("Exec=\"{exec}\"")))
+        exec + "\""
     }
 
     /// Через временный файл: запущенную программу нельзя перезаписать на месте.
@@ -97,6 +101,8 @@ mod platform {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(super) use platform::exec_quoted;
 pub use platform::{add, available};
 
 #[cfg(all(test, target_os = "linux"))]

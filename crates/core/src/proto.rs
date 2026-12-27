@@ -1,4 +1,4 @@
-//! Сетевой протокол WiFiCam (совместим с версией 1.1.0).
+//! Сетевой протокол WiFiCam (совместим с версиями 1.1–1.4).
 //!
 //! TCP-сообщение: `[u8 type][u32 len LE][payload]`.
 
@@ -14,6 +14,8 @@ pub const MSG_CONTROL: u8 = 0x02;
 pub const MSG_STATUS: u8 = 0x03;
 pub const MSG_VIDEO: u8 = 0x10;
 pub const MSG_CONFIG: u8 = 0x11;
+pub const MSG_AUDIO: u8 = 0x12;
+pub const MSG_AUDIO_CONFIG: u8 = 0x13;
 pub const MSG_ERROR: u8 = 0x7F;
 
 /// Предел размера сообщения, которое принимает телефон (только JSON).
@@ -62,6 +64,124 @@ pub fn video_header(keyframe: bool, pts_us: i64) -> [u8; VIDEO_HEADER_LEN] {
 pub fn parse_video(payload: &[u8]) -> Option<(bool, &[u8])> {
     let data = payload.get(VIDEO_HEADER_LEN..)?;
     Some((payload[0] & 1 != 0, data))
+}
+
+/// Звук всегда в одном формате: AAC-LC, 48 кГц, моно.
+pub const AUDIO_RATE: u32 = 48_000;
+pub const AUDIO_BITRATE: u32 = 64_000;
+const AUDIO_CODEC_AAC: u8 = 1;
+/// AudioSpecificConfig для этого формата.
+pub const AUDIO_ASC: [u8; 2] = [0x11, 0x88];
+
+/// AUDIO_CONFIG: `[u8 codec][u8 channels][u32 rate LE][u16 длина LE][AudioSpecificConfig]`.
+pub fn audio_config(asc: &[u8]) -> Vec<u8> {
+    let mut v = vec![AUDIO_CODEC_AAC, 1];
+    v.extend_from_slice(&AUDIO_RATE.to_le_bytes());
+    v.extend_from_slice(&(asc.len() as u16).to_le_bytes());
+    v.extend_from_slice(asc);
+    v
+}
+
+/// Параметры звука: `(частота, каналы)`; `None` — кодек не AAC или данные повреждены.
+pub fn parse_audio_config(p: &[u8]) -> Option<(u32, u8)> {
+    let (&[codec, channels, a, b, c, d, _, _], _) = p.split_first_chunk::<8>()?;
+    let rate = u32::from_le_bytes([a, b, c, d]);
+    (codec == AUDIO_CODEC_AAC && (1..=2).contains(&channels)).then_some((rate, channels))
+}
+
+/// Кадр AAC с заголовком ADTS: с ним декодеру не нужны отдельные параметры потока.
+pub fn adts(frame: &[u8], rate: u32, channels: u8) -> Option<Vec<u8>> {
+    const RATES: [u32; 13] =
+        [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+    let index = RATES.iter().position(|r| *r == rate)? as u8;
+    let len = frame.len() + 7;
+    if frame.is_empty() || len >= 1 << 13 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(len);
+    out.extend_from_slice(&[
+        0xFF,
+        0xF1,
+        1 << 6 | index << 2 | channels >> 2,
+        (channels & 3) << 6 | (len >> 11) as u8,
+        (len >> 3) as u8,
+        (len << 5) as u8 | 0x1F,
+        0xFC,
+    ]);
+    out.extend_from_slice(frame);
+    Some(out)
+}
+
+/// Время съёмки кадра, мкс.
+pub fn video_pts(payload: &[u8]) -> i64 {
+    payload.get(1..VIDEO_HEADER_LEN).map_or(0, |b| i64::from_le_bytes(b.try_into().unwrap()))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "&'static str")]
+pub enum AudioSource {
+    #[default]
+    Mic,
+    /// Микрофон и звук, который играет сам телефон (Android 10+).
+    MicSystem,
+}
+
+impl From<String> for AudioSource {
+    fn from(s: String) -> Self {
+        if s == "mic_system" {
+            Self::MicSystem
+        } else {
+            Self::Mic
+        }
+    }
+}
+
+impl From<AudioSource> for &'static str {
+    fn from(a: AudioSource) -> Self {
+        match a {
+            AudioSource::Mic => "mic",
+            AudioSource::MicSystem => "mic_system",
+        }
+    }
+}
+
+/// Нагрев телефона по оценке Android. Порядок важен для сравнения.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(from = "String", into = "&'static str")]
+pub enum Thermal {
+    #[default]
+    None,
+    Light,
+    Moderate,
+    Severe,
+    Critical,
+    Emergency,
+    Shutdown,
+}
+
+impl Thermal {
+    /// В порядке значений PowerManager.THERMAL_STATUS_*.
+    pub const ALL: [Self; 7] = [
+        Self::None,
+        Self::Light,
+        Self::Moderate,
+        Self::Severe,
+        Self::Critical,
+        Self::Emergency,
+        Self::Shutdown,
+    ];
+}
+
+impl From<String> for Thermal {
+    fn from(s: String) -> Self {
+        Self::ALL.into_iter().find(|t| <&str>::from(*t) == s).unwrap_or_default()
+    }
+}
+
+impl From<Thermal> for &'static str {
+    fn from(t: Thermal) -> Self {
+        ["none", "light", "moderate", "severe", "critical", "emergency", "shutdown"][t as usize]
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,10 +258,23 @@ impl Codec {
             Self::Vp9 => &[],
         }
     }
+
+    /// Кодек по заголовку Annex-B: телефоны версий 1.x не сообщают его в STATUS.
+    pub fn detect(config: &[u8]) -> Self {
+        let start = config.iter().position(|b| *b != 0).map_or(0, |i| i + 1);
+        match config.get(start) {
+            // VPS, SPS и PPS в H.265; в H.264 таких типов в заголовке не бывает
+            Some(0x40 | 0x42 | 0x44) => Self::H265,
+            _ => Self::H264,
+        }
+    }
 }
 
 impl From<String> for Codec {
     fn from(s: String) -> Self {
+        if s == "h265" {
+            return Self::H265; // так его называли пробные сборки 2.0
+        }
         Self::ALL.into_iter().find(|c| <&str>::from(*c) == s).unwrap_or_default()
     }
 }
@@ -150,7 +283,7 @@ impl From<Codec> for &'static str {
     fn from(c: Codec) -> Self {
         match c {
             Codec::H264 => "h264",
-            Codec::H265 => "h265",
+            Codec::H265 => "hevc",
             Codec::Av1 => "av1",
             Codec::Vp9 => "vp9",
         }
@@ -160,7 +293,7 @@ impl From<Codec> for &'static str {
 /// Размеры кадра, которые можно выбрать. Версия 1.x знает только 720p и 1080p.
 pub const SIZES: [(u32, u32); 5] = [(960, 540), (1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)];
 pub const MAX_SIZE: (u32, u32) = SIZES[4];
-pub const BITRATE_RANGE: (u32, u32) = (1_000_000, 50_000_000);
+pub const BITRATE_RANGE: (u32, u32) = (500_000, 50_000_000);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -231,6 +364,15 @@ pub enum Control {
     SetBitrate {
         bitrate: u32,
     },
+    /// Камера и микрофон выключаются, соединение остаётся.
+    SetPaused {
+        paused: bool,
+    },
+    SetAudio {
+        enabled: bool,
+        #[serde(default)]
+        source: AudioSource,
+    },
 }
 
 /// `Status::state`: пользователь отключил ПК кнопкой на телефоне.
@@ -280,6 +422,44 @@ pub struct Status {
     /// Все кодеки, которые телефон умеет кодировать.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codecs: Option<Vec<Codec>>,
+    /// Есть у телефонов с версии 1.4: они умеют паузу, звук и сообщают о батарее.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
+    #[serde(flatten)]
+    pub power: Power,
+    #[serde(flatten)]
+    pub audio: Audio,
+}
+
+/// Питание и нагрев телефона.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Power {
+    /// Заряд, %.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub battery: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub charging: Option<bool>,
+    /// °C.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub battery_temp: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thermal: Option<Thermal>,
+}
+
+/// Состояние звука на телефоне.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Audio {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_active: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_source: Option<AudioSource>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_supported: Option<bool>,
+    /// Пояснение для пользователя, например почему системный звук недоступен.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_note: Option<String>,
 }
 
 /// Ответ телефона на UDP-запрос поиска.
@@ -329,6 +509,7 @@ mod tests {
         assert_eq!(kind, MSG_VIDEO);
         assert_eq!(parse_video(&payload), Some((true, &b"abc"[..])));
         assert_eq!(parse_video(&payload[..8]), None);
+        assert_eq!((video_pts(&payload), video_pts(&payload[..8])), (-2, 0));
     }
 
     #[test]
@@ -380,7 +561,7 @@ mod tests {
         let h = h.sanitized();
         assert_eq!(
             (h.width, h.height, h.fps, h.bitrate, h.camera),
-            (1280, 720, 60, 1_000_000, CameraSide::Front)
+            (1280, 720, 60, 500_000, CameraSide::Front)
         );
     }
 
@@ -414,6 +595,45 @@ mod tests {
         assert!(Codec::Av1.stream_header(&[0x81]).is_empty());
         assert_eq!(Codec::H265.stream_header(&[0, 0, 0, 1]), [0, 0, 0, 1]);
         assert!(Codec::Vp9.stream_header(&[1, 1, 0]).is_empty());
+    }
+
+    #[test]
+    fn version_1_4_phone_and_pc() {
+        assert_eq!(<&str>::from(Codec::H265), "hevc");
+        assert_eq!(Codec::from("h265".to_owned()), Codec::H265);
+        assert_eq!(Codec::detect(&[0, 0, 0, 1, 0x40, 1]), Codec::H265);
+        assert_eq!(Codec::detect(&[0, 0, 1, 0x67, 0x42]), Codec::H264);
+        assert_eq!(Codec::detect(&[]), Codec::H264);
+        let st: Status = serde_json::from_str(
+            r#"{"state":"paused","paused":true,"battery":15,"charging":false,"batteryTemp":44.5,
+                "thermal":"severe","audioActive":false,"audioSource":"mic_system","audioSupported":true}"#,
+        )
+        .unwrap();
+        assert_eq!((st.paused, st.power.battery, st.power.battery_temp), (Some(true), Some(15), Some(44.5)));
+        assert!(st.power.thermal.unwrap() >= Thermal::Severe && Thermal::Moderate < Thermal::Severe);
+        assert_eq!(st.audio.audio_source, Some(AudioSource::MicSystem));
+        assert_eq!(serde_json::from_slice::<Status>(&to_json(&st)).unwrap(), st);
+        let old = String::from_utf8(to_json(&Status::default())).unwrap();
+        assert!(!old.contains("battery") && !old.contains("audio"), "{old}");
+        assert_eq!(
+            to_json(&Control::SetAudio { enabled: true, source: AudioSource::MicSystem }),
+            br#"{"cmd":"set_audio","enabled":true,"source":"mic_system"}"#
+        );
+        assert_eq!(to_json(&Control::SetPaused { paused: true }), br#"{"cmd":"set_paused","paused":true}"#);
+    }
+
+    #[test]
+    fn audio_messages() {
+        let c = audio_config(&AUDIO_ASC);
+        assert_eq!(c, [1, 1, 0x80, 0xBB, 0, 0, 2, 0, 0x11, 0x88]);
+        assert_eq!(parse_audio_config(&c), Some((48_000, 1)));
+        assert_eq!(parse_audio_config(&c[..7]), None);
+        assert_eq!(parse_audio_config(&[2, 1, 0, 0, 0, 0, 0, 0]), None);
+        let a = adts(&[7; 100], 48_000, 1).unwrap();
+        // длина 107 = 0x6B в битах 30..43
+        assert_eq!(a[..7], [0xFF, 0xF1, 0x4C, 0x40, 0x0D, 0x7F, 0xFC]);
+        assert_eq!((a.len(), a[7]), (107, 7));
+        assert!(adts(&[], 48_000, 1).is_none() && adts(&[0; 9000], 48_000, 1).is_none());
     }
 
     #[test]

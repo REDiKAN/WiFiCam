@@ -1,4 +1,4 @@
-//! Собирает статический FFmpeg только с нужными декодерами: H.264, H.265, VP9 и AV1 (dav1d).
+//! Собирает статический FFmpeg только с нужными декодерами: H.264, H.265, VP9, AV1 (dav1d) и AAC.
 //! Получается несколько мегабайт вместо 120, и рядом с программой не нужны библиотеки.
 //!
 //! Нужны компилятор C, make, nasm, pkg-config, curl, tar и Python 3 (meson ставится в target).
@@ -23,7 +23,7 @@ const FFMPEG: Source = Source {
     sha256: "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433",
 };
 /// Меняется вместе с параметрами сборки, чтобы готовые библиотеки пересобрались.
-const REVISION: &str = "1";
+const REVISION: &str = "2";
 
 impl Source {
     /// Скачивает и распаковывает исходники; возвращает их каталог.
@@ -169,7 +169,7 @@ fn ffmpeg(src: &Path, prefix: &Path, target: &str, tools: &Tools) -> Result<()> 
         .args(["--disable-autodetect", "--disable-programs", "--disable-doc", "--disable-network"])
         .args(["--disable-everything", "--disable-avformat", "--disable-avfilter", "--disable-avdevice"])
         .args(["--disable-swscale", "--disable-swresample"])
-        .args(["--enable-libdav1d", "--enable-decoder=h264,hevc,vp9,libdav1d"])
+        .args(["--enable-libdav1d", "--enable-decoder=h264,hevc,vp9,libdav1d,aac"])
         .args(["--pkg-config=pkg-config", "--pkg-config-flags=--static"])
         // только наш dav1d, а не системный
         .env("PKG_CONFIG_LIBDIR", prefix.join("lib/pkgconfig"));

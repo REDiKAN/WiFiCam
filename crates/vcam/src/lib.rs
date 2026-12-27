@@ -1,7 +1,8 @@
 //! DirectShow-источник «WiFiCam Virtual Camera» (внутрипроцессный COM-сервер, x64).
 //!
 //! Забирает последний кадр NV12 из разделяемой памяти, которую заполняет приложение
-//! WiFiCam, и отдаёт его как веб-камеру. CLSID и имена совпадают с версией 1.x.
+//! WiFiCam, и отдаёт его как веб-камеру. Второй фильтр той же DLL, «WiFiCam Virtual
+//! Microphone», так же отдаёт звук с телефона. CLSID и имена совпадают с версией 1.x.
 //!
 //! Регистрация: `regsvr32 /s WiFiCamVirtualCam.dll` (нужны права администратора).
 #![cfg(windows)]
@@ -23,8 +24,31 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
 use windows_core::{implement, IUnknown, Interface, Ref, Result, BOOL, GUID, HRESULT};
 
-pub const CLSID_WIFICAM: GUID = GUID::from_u128(0x8e1b7c4a_6d2f_4a93_b5c8_1f7e9d3a2b64);
-pub const FILTER_NAME: &str = "WiFiCam Virtual Camera";
+/// Какой из двух фильтров создаётся.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Camera,
+    Microphone,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 2] = [Kind::Camera, Kind::Microphone];
+
+    pub fn clsid(self) -> GUID {
+        GUID::from_u128(match self {
+            Kind::Camera => 0x8e1b7c4a_6d2f_4a93_b5c8_1f7e9d3a2b64,
+            Kind::Microphone => 0xc7a1e5b2_3f4d_4b8e_9a6c_2d5e8f1b7c4a,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Camera => "WiFiCam Virtual Camera",
+            Kind::Microphone => "WiFiCam Virtual Microphone",
+        }
+    }
+}
+
 pub const PIN_NAME: &str = "Output";
 
 /// Живые объекты и блокировки сервера: пока их больше нуля, DLL нельзя выгружать.
@@ -53,6 +77,7 @@ pub fn module() -> HMODULE {
 
 #[implement(IClassFactory, Agile = false)]
 struct Factory {
+    kind: Kind,
     _alive: Alive,
 }
 
@@ -67,7 +92,7 @@ impl IClassFactory_Impl for Factory_Impl {
             if outer.is_some() {
                 return Err(CLASS_E_NOAGGREGATION.into());
             }
-            filter::create()?.query(iid, out).ok()
+            filter::create(self.kind)?.query(iid, out).ok()
         }
     }
 
@@ -89,10 +114,10 @@ pub unsafe extern "system" fn DllGetClassObject(
         return E_POINTER;
     }
     *out = std::ptr::null_mut();
-    if *clsid != CLSID_WIFICAM {
+    let Some(kind) = Kind::ALL.into_iter().find(|k| k.clsid() == *clsid) else {
         return CLASS_E_CLASSNOTAVAILABLE;
-    }
-    IClassFactory::from(Factory { _alive: Alive::new() }).query(iid, out)
+    };
+    IClassFactory::from(Factory { kind, _alive: Alive::new() }).query(iid, out)
 }
 
 #[no_mangle]

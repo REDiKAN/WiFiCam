@@ -1,10 +1,13 @@
-//! H.264 → NV12 (поворот, зеркало) → хранилище последнего кадра для превью и виртуальной камеры.
+//! Видео → NV12 (поворот, зеркало, оверлеи) → хранилище последнего кадра для превью и виртуальной камеры.
 
+use crate::audio::Audio;
 use crate::decoder::Decoder;
+use crate::overlay::{Overlay, OverlaySettings};
+use crate::stats::Counters;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use wificam_core::convert::Composer;
+use wificam_core::convert::{fill_black, Composer};
 use wificam_core::proto::{Codec, MAX_SIZE};
 
 /// Последний кадр. Виртуальные камеры читают его в своих потоках.
@@ -65,7 +68,10 @@ impl FrameStore {
 #[derive(Default)]
 pub struct Pipeline {
     pub frames: Arc<FrameStore>,
+    pub audio: Audio,
     mirror: AtomicBool,
+    /// Вместо картинки — чёрный кадр, поток при этом не прерывается.
+    shutter: AtomicBool,
     phone_rotation: AtomicI32,
     user_rotation: AtomicI32,
     inner: Mutex<Inner>,
@@ -81,24 +87,30 @@ struct Inner {
     header: Vec<u8>,
     composer: Composer,
     nv12: Vec<u8>,
-    fps: FpsCounter,
+    overlay: Overlay,
+    counters: Counters,
+    delay: Delay,
 }
 
+/// Отставание кадров: насколько время доставки больше наименьшего замеченного.
 #[derive(Default)]
-struct FpsCounter {
-    window: Option<(Instant, u32)>,
-    value: u32,
+struct Delay {
+    /// (время прихода, наименьшая разница между приходом и съёмкой в мс).
+    base: Option<(Instant, f64)>,
+    start: Option<Instant>,
 }
 
-impl FpsCounter {
-    fn tick(&mut self) {
-        let (start, count) = self.window.get_or_insert((Instant::now(), 0));
-        *count += 1;
-        let elapsed = start.elapsed();
-        if elapsed >= Duration::from_secs(1) {
-            self.value = (*count as f64 / elapsed.as_secs_f64()).round() as u32;
-            self.window = Some((Instant::now(), 0));
-        }
+impl Delay {
+    fn measure(&mut self, now: Instant, pts_us: i64) -> f64 {
+        let start = *self.start.get_or_insert(now);
+        let raw = (now - start).as_secs_f64() * 1000.0 - pts_us as f64 / 1000.0;
+        // часы телефона и ПК расходятся, поэтому минимум понемногу забывается
+        let base = match self.base {
+            Some((at, base)) => raw.min(base + (now - at).as_secs_f64()),
+            None => raw,
+        };
+        self.base = Some((now, base));
+        raw - base
     }
 }
 
@@ -122,19 +134,42 @@ impl Pipeline {
     pub fn rotation(&self) -> i32 {
         (self.phone_rotation.load(Ordering::Relaxed) + self.user_rotation()) % 360
     }
-    pub fn fps(&self) -> u32 {
-        self.inner.lock().unwrap().fps.value
+    pub fn counters(&self) -> Counters {
+        self.inner.lock().unwrap().counters
+    }
+    /// Кодек, которым сейчас приходит видео.
+    pub fn codec(&self) -> Codec {
+        self.inner.lock().unwrap().codec
+    }
+    pub fn set_overlay(&self, settings: &OverlaySettings) {
+        self.inner.lock().unwrap().overlay.set(settings);
+    }
+
+    pub fn shutter(&self) -> bool {
+        self.shutter.load(Ordering::Relaxed)
+    }
+    pub fn set_shutter(&self, closed: bool) {
+        self.shutter.store(closed, Ordering::Relaxed);
+        // не дожидаясь следующего кадра; блокировка — чтобы его не опередил уже почти готовый
+        let mut inner = self.inner.lock().unwrap();
+        if let Some((w, h)) = self.frames.size().filter(|_| closed) {
+            inner.nv12.resize(w * h * 3 / 2, 0);
+            fill_black(&mut inner.nv12, w * h);
+            self.frames.publish(&mut inner.nv12, w, h);
+        }
     }
 
     /// Начинает новую сессию и убирает старый кадр. Возвращает её номер.
     pub fn reset(&self) -> u64 {
         let mut inner = self.inner.lock().unwrap();
         inner.session += 1;
-        inner.fps = FpsCounter::default();
+        inner.counters = Counters::default();
+        inner.delay = Delay::default();
         inner.header.clear();
         inner.codec = Codec::H264;
         inner.decoder = None;
         self.frames.clear();
+        self.audio.reset(inner.session);
         inner.session
     }
 
@@ -149,9 +184,16 @@ impl Pipeline {
     }
 
     /// Заголовок нового потока.
-    pub fn on_config(&self, session: u64, data: &[u8]) -> Result<(), String> {
+    /// `announced` — телефон сам сообщил кодек; иначе он определяется по заголовку.
+    pub fn on_config(&self, session: u64, data: &[u8], announced: bool) -> Result<(), String> {
+        if !announced {
+            self.set_codec(session, Codec::detect(data));
+        }
         {
             let mut inner = self.inner.lock().unwrap();
+            if session == inner.session {
+                inner.delay = Delay::default(); // у новой камеры может быть другое начало отсчёта
+            }
             if session == inner.session && inner.codec != Codec::H264 {
                 // эти декодеры ждут заголовок в одном пакете с ключевым кадром
                 inner.header = data.to_vec();
@@ -161,18 +203,31 @@ impl Pipeline {
                 return Ok(());
             }
         }
-        self.decode(session, data, false, true)
+        self.decode(session, data, false, true, None)
     }
 
-    pub fn on_video(&self, session: u64, data: &[u8], keyframe: bool) -> Result<(), String> {
-        self.decode(session, data, keyframe, false)
+    pub fn on_video(&self, session: u64, data: &[u8], keyframe: bool, pts_us: i64) -> Result<(), String> {
+        self.decode(session, data, keyframe, false, Some(pts_us))
     }
 
-    fn decode(&self, session: u64, data: &[u8], keyframe: bool, reset: bool) -> Result<(), String> {
+    fn decode(
+        &self,
+        session: u64,
+        data: &[u8],
+        keyframe: bool,
+        reset: bool,
+        pts_us: Option<i64>,
+    ) -> Result<(), String> {
+        let started = Instant::now();
         let mut guard = self.inner.lock().unwrap();
-        let Inner { session: current, codec, decoder, header, composer, nv12, fps } = &mut *guard;
+        let Inner { session: current, codec, decoder, header, composer, nv12, overlay, counters, delay } =
+            &mut *guard;
         if session != *current {
             return Ok(());
+        }
+        counters.bytes += data.len() as u64;
+        if let Some(pts) = pts_us {
+            counters.delay_ms = delay.measure(started, pts);
         }
         let decoder = match decoder {
             Some(d) => d,
@@ -191,11 +246,19 @@ impl Pipeline {
         let (rotation, mirror) = (self.rotation(), self.mirror());
         decoder.decode(data, keyframe, |src, w, h| {
             if w <= MAX_SIZE.0 as usize && h <= MAX_SIZE.1 as usize {
-                composer.compose(src, w, h, nv12, rotation, mirror);
+                if self.shutter() {
+                    nv12.resize(w * h * 3 / 2, 0);
+                    fill_black(nv12, w * h);
+                } else {
+                    composer.compose(src, w, h, nv12, rotation, mirror);
+                    overlay.apply(nv12, w, h);
+                }
                 self.frames.publish(nv12, w, h);
-                fps.tick();
+                counters.frames += 1;
             }
         });
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        counters.decode_ms += (ms - counters.decode_ms) * 0.1;
         Ok(())
     }
 }
@@ -203,6 +266,28 @@ impl Pipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delay_grows_with_congestion() {
+        let mut d = Delay::default();
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        assert_eq!(d.measure(at(0), 5_000_000), 0.0);
+        assert!((d.measure(at(130), 5_100_000) - 30.0).abs() < 1.0);
+        assert!(d.measure(at(190), 5_200_000).abs() < 1.0, "доставка стала быстрее");
+        assert!((d.measure(at(990), 5_500_000) - 500.0).abs() < 3.0);
+    }
+
+    #[test]
+    fn shutter_blacks_out_at_once() {
+        let p = Pipeline::default();
+        p.set_shutter(true); // кадра ещё нет
+        assert!(p.frames.with_latest(|f| f.is_none()));
+        p.set_shutter(false);
+        p.frames.publish(&mut vec![200; 24], 4, 4);
+        p.set_shutter(true);
+        assert!(p.frames.with_latest(|f| f.unwrap().0[..16].iter().all(|y| *y == 16)));
+    }
 
     #[test]
     fn frame_store_signals_changes() {

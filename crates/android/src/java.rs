@@ -2,11 +2,14 @@
 
 use crate::encoder::EncoderInfo;
 use android_activity::AndroidApp;
+use jni::objects::JShortArray;
 use jni::objects::{JObject, JObjectArray, JString, JValue};
+use jni::refs::Global;
 use jni::{jni_sig, jni_str, Env, JavaVM};
-use wificam_core::proto::Codec;
+use wificam_core::proto::{Codec, Power, Thermal};
 
-const CAMERA_PERMISSION: &str = "android.permission.CAMERA";
+pub const CAMERA: &str = "android.permission.CAMERA";
+pub const MICROPHONE: &str = "android.permission.RECORD_AUDIO";
 
 /// Выполняет `f` с объектом Activity. Исключения Java становятся `None` и пишутся в журнал.
 fn with_activity<T>(
@@ -32,9 +35,9 @@ fn with_activity<T>(
     result.map_err(|e| log::warn!("{what}: {e}")).ok()
 }
 
-pub fn has_camera_permission(app: &AndroidApp) -> bool {
+pub fn has_permission(app: &AndroidApp, name: &str) -> bool {
     with_activity(app, "checkSelfPermission", |env, activity| {
-        let name = env.new_string(CAMERA_PERMISSION)?;
+        let name = env.new_string(name)?;
         env.call_method(
             activity,
             jni_str!("checkSelfPermission"),
@@ -46,9 +49,10 @@ pub fn has_camera_permission(app: &AndroidApp) -> bool {
 }
 
 /// Показывает системный запрос. Ответ проверяется при возвращении фокуса окну.
-/// Уведомления (Android 13+) необязательны: без них служба работает, но её не видно в шторке.
+/// Обязательна только камера: без микрофона не будет звука, а без уведомлений (Android 13+)
+/// служба работает, но её не видно в шторке.
 pub fn request_permissions(app: &AndroidApp) {
-    let mut names = vec![CAMERA_PERMISSION];
+    let mut names = vec![CAMERA, MICROPHONE];
     if AndroidApp::sdk_version() >= 33 {
         names.push("android.permission.POST_NOTIFICATIONS");
     }
@@ -68,7 +72,8 @@ pub fn request_permissions(app: &AndroidApp) {
     });
 }
 
-/// Запускает CameraService. Возможно только из видимого окна.
+/// Запускает CameraService, а уже запущенной сообщает о новых разрешениях.
+/// Возможно только из видимого окна.
 pub fn start_service(app: &AndroidApp) {
     with_activity(app, "startService", |env, activity| {
         let intent = env.new_object(jni_str!("android/content/Intent"), jni_sig!("()V"), &[])?;
@@ -108,6 +113,100 @@ pub fn set_status(service: &JObject<'static>, text: &str, connected: bool) {
     });
     if let Err(e) = result {
         log::warn!("status: {e}");
+    }
+}
+
+/// Выполняет `f` с объектом службы. Исключения Java становятся `None` и пишутся в журнал.
+fn with_service<T>(
+    service: &JObject<'static>,
+    what: &str,
+    f: impl for<'l> FnOnce(&mut Env<'l>, &JObject<'static>) -> jni::errors::Result<T>,
+) -> Option<T> {
+    let vm = JavaVM::singleton().ok()?;
+    let result = vm.attach_current_thread(|env| -> jni::errors::Result<T> {
+        let result = f(env, service);
+        if result.is_err() {
+            env.exception_describe();
+            env.exception_clear();
+        }
+        result
+    });
+    result.map_err(|e| log::warn!("{what}: {e}")).ok()
+}
+
+pub fn microphone_allowed(service: &JObject<'static>) -> bool {
+    with_service(service, "microphoneAllowed", |env, s| {
+        env.call_method(s, jni_str!("microphoneAllowed"), jni_sig!("()Z"), &[])?.z()
+    }) == Some(true)
+}
+
+pub fn power(service: &JObject<'static>) -> Power {
+    let text = with_service(service, "power", |env, s| {
+        let text = env.call_method(s, jni_str!("power"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+        string(env, text)
+    });
+    let numbers: Vec<i32> = text.unwrap_or_default().split(' ').filter_map(|n| n.parse().ok()).collect();
+    let [percent, plugged, temperature, thermal] = numbers[..] else { return Power::default() };
+    Power {
+        battery: (0..=100).contains(&percent).then_some(percent),
+        charging: Some(plugged != 0),
+        battery_temp: (temperature > 0).then_some(temperature as f64 / 10.0),
+        thermal: usize::try_from(thermal).ok().and_then(|i| Thermal::ALL.get(i).copied()),
+    }
+}
+
+pub fn ask_projection(service: &JObject<'static>) -> bool {
+    with_service(service, "askProjection", |env, s| {
+        env.call_method(s, jni_str!("askProjection"), jni_sig!("()V"), &[]).map(drop)
+    })
+    .is_some()
+}
+
+pub fn stop_projection(service: &JObject<'static>) {
+    with_service(service, "stopProjection", |env, s| {
+        env.call_method(s, jni_str!("stopProjection"), jni_sig!("()V"), &[]).map(drop)
+    });
+}
+
+/// Идущая запись звука (android.media.AudioRecord).
+pub struct Record(Global<JObject<'static>>);
+
+impl Record {
+    /// Начинает запись микрофона или звука, который играет телефон.
+    pub fn start(service: &JObject<'static>, system: bool) -> Option<Self> {
+        with_service(service, "record", |env, s| {
+            let sig = jni_sig!("(Z)Landroid/media/AudioRecord;");
+            let record = env.call_method(s, jni_str!("record"), sig, &[JValue::Bool(system)])?.l()?;
+            Ok(Self(env.new_global_ref(&record)?))
+        })
+    }
+
+    /// Возвращает число прочитанных отсчётов; `None` — запись прервана.
+    pub fn read(&self, out: &mut [i16], wait: bool) -> Option<usize> {
+        with_service(&self.0, "read", |env, record| {
+            let array = JShortArray::new(env, out.len())?;
+            let args = [
+                JValue::Object(&array),
+                JValue::Int(0),
+                JValue::Int(out.len() as i32),
+                JValue::Int(if wait { 0 } else { 1 }), // READ_BLOCKING, READ_NON_BLOCKING
+            ];
+            let n = env.call_method(record, jni_str!("read"), jni_sig!("([SIII)I"), &args)?.i()?;
+            let n = usize::try_from(n).ok();
+            if let Some(n) = n {
+                array.get_region(env, 0, &mut out[..n])?;
+            }
+            Ok(n)
+        })
+        .flatten()
+    }
+}
+
+impl Drop for Record {
+    fn drop(&mut self) {
+        with_service(&self.0, "release", |env, record| {
+            env.call_method(record, jni_str!("release"), jni_sig!("()V"), &[]).map(drop)
+        });
     }
 }
 

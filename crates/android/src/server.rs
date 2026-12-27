@@ -2,6 +2,8 @@
 
 use crate::camera::{Camera, Command, Events, Params, Phase, State};
 use crate::encoder::{EncoderInfo, Packet};
+use crate::service;
+use crate::sound::{self, Sound};
 use socket2::{SockRef, TcpKeepalive};
 use std::io::{self, BufReader};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream, UdpSocket};
@@ -27,6 +29,8 @@ pub struct UiState {
     /// Размер кадра, пока идёт трансляция.
     pub streaming: Option<(i32, i32)>,
     pub error: Option<String>,
+    /// Камера выключена по просьбе компьютера.
+    pub paused: bool,
 }
 
 pub struct Config {
@@ -196,7 +200,9 @@ fn serve(shared: &Arc<Shared>, stream: TcpStream, ip: IpAddr) -> io::Result<()> 
         stream: Mutex::new(stream),
         pc: ip.to_string(),
         understands_disconnect: hello.phone_disconnect,
+        view: Mutex::default(),
     });
+    let sound = Sound::start(shared.config.lang, conn.clone());
     *shared.connection.lock().unwrap() = Some(conn.clone());
     let start = |side: CameraSide, hello: &Hello| {
         let c = &shared.config;
@@ -225,11 +231,29 @@ fn serve(shared: &Arc<Shared>, stream: TcpStream, ip: IpAddr) -> io::Result<()> 
         log::info!("{cmd:?}");
         let cmd = match cmd {
             Control::SetCamera { camera: new } => {
+                let paused = camera.is_none();
                 if new != side {
                     side = new;
                     drop(camera.take()); // сначала полностью закрыть старую камеру
-                    camera = Some(start(side, &hello));
+                    if !paused {
+                        camera = Some(start(side, &hello));
+                    }
                 }
+                continue;
+            }
+            Control::SetPaused { paused } => {
+                if paused != camera.is_none() {
+                    drop(camera.take());
+                    conn.set_paused(paused);
+                    sound.set_paused(paused);
+                    if !paused {
+                        camera = Some(start(side, &hello));
+                    }
+                }
+                continue;
+            }
+            Control::SetAudio { enabled, source } => {
+                sound.set(enabled.then_some(source));
                 continue;
             }
             Control::SetZoom { zoom } => Command::Zoom(zoom),
@@ -253,6 +277,15 @@ struct Connection {
     stream: Mutex<TcpStream>,
     pc: String,
     understands_disconnect: bool,
+    view: Mutex<View>,
+}
+
+/// Из чего складывается STATUS.
+#[derive(Default)]
+struct View {
+    camera: Option<State>,
+    paused: bool,
+    audio: Audio,
 }
 
 impl Connection {
@@ -263,6 +296,35 @@ impl Connection {
             // разбудит цикл чтения, который завершит соединение
             let _ = s.shutdown(Shutdown::Both);
         }
+    }
+
+    fn set_paused(&self, paused: bool) {
+        self.view.lock().unwrap().paused = paused;
+        self.report();
+    }
+
+    /// Сообщает состояние компьютеру и экрану телефона.
+    fn report(&self) {
+        let power = service::power();
+        // под блокировкой, чтобы старое состояние не ушло после нового
+        let view = self.view.lock().unwrap();
+        let Some(s) = &view.camera else { return };
+        let mut status = Status { paused: Some(view.paused), power, audio: view.audio.clone(), ..status(s) };
+        if view.paused {
+            status.state = "paused".into();
+            status.error = None;
+        }
+        self.send(MSG_STATUS, &[&to_json(&status)]);
+        (self.shared.config.on_state)(UiState {
+            pc: Some(self.pc.clone()),
+            camera: s.side,
+            streaming: (s.phase == Phase::Streaming).then_some(s.size),
+            error: match &s.phase {
+                Phase::Error(e) if !view.paused => Some(e.clone()),
+                _ => None,
+            },
+            paused: view.paused,
+        });
     }
 }
 
@@ -277,16 +339,23 @@ impl Events for Connection {
     }
 
     fn state(&self, s: &State) {
-        self.send(MSG_STATUS, &[&to_json(&status(s))]);
-        (self.shared.config.on_state)(UiState {
-            pc: Some(self.pc.clone()),
-            camera: s.side,
-            streaming: (s.phase == Phase::Streaming).then_some(s.size),
-            error: match &s.phase {
-                Phase::Error(e) => Some(e.clone()),
-                _ => None,
-            },
-        });
+        self.view.lock().unwrap().camera = Some(s.clone());
+        self.report();
+    }
+}
+
+impl sound::Events for Connection {
+    fn config(&self) {
+        self.send(MSG_AUDIO_CONFIG, &[&audio_config(&AUDIO_ASC)]);
+    }
+
+    fn frame(&self, aac: &[u8], pts_us: i64) {
+        self.send(MSG_AUDIO, &[&video_header(false, pts_us), aac]);
+    }
+
+    fn sound_state(&self, audio: Audio) {
+        self.view.lock().unwrap().audio = audio;
+        self.report();
     }
 }
 
@@ -318,5 +387,6 @@ fn status(s: &State) -> Status {
         codecs: Some(s.codecs.clone()),
         bitrate: Some(s.bitrate as u32),
         sizes: (!s.sizes.is_empty()).then(|| s.sizes.clone()),
+        ..Status::default()
     }
 }

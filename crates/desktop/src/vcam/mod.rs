@@ -1,5 +1,6 @@
 //! Виртуальные камеры: v4l2loopback и PipeWire на Linux, DirectShow-фильтр на Windows.
 
+use crate::audio::AudioBuffer;
 use crate::pipeline::FrameStore;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,6 +12,8 @@ use wificam_core::convert::{fill_black, nv12_to_i420, yuv420_len, Scaler};
 
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 mod pipewire;
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+mod pw_mic;
 #[cfg(windows)]
 mod shm;
 #[cfg(target_os = "linux")]
@@ -18,6 +21,8 @@ mod v4l2;
 
 #[cfg(target_os = "linux")]
 pub const CAMERA_NAME: &str = "WiFiCam Virtual Camera";
+/// Имя виртуального микрофона в программах.
+pub const MIC_NAME: &str = "WiFiCam Virtual Microphone";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Problem {
@@ -32,6 +37,9 @@ pub enum Problem {
 /// Общее для всех виртуальных камер: кадры, желаемый размер, признак остановки.
 pub struct Output {
     frames: Arc<FrameStore>,
+    #[cfg_attr(not(any(windows, feature = "pipewire")), allow(dead_code))]
+    audio: Arc<AudioBuffer>,
+    microphone: AtomicBool,
     size: [AtomicU32; 2],
     fps: AtomicU32,
     stop: AtomicBool,
@@ -40,9 +48,11 @@ pub struct Output {
 }
 
 impl Output {
-    fn new(frames: Arc<FrameStore>, size: (u32, u32)) -> Arc<Self> {
+    fn new(frames: Arc<FrameStore>, audio: Arc<AudioBuffer>, size: (u32, u32)) -> Arc<Self> {
         Arc::new(Self {
             frames,
+            audio,
+            microphone: false.into(),
             size: [size.0.into(), size.1.into()],
             fps: 30.into(),
             stop: AtomicBool::new(false),
@@ -53,6 +63,16 @@ impl Output {
     pub fn set_size(&self, (w, h): (u32, u32)) {
         self.size[0].store(w, Ordering::Relaxed);
         self.size[1].store(h, Ordering::Relaxed);
+    }
+
+    /// Нужен ли виртуальный микрофон.
+    pub fn set_microphone(&self, on: bool) {
+        self.microphone.store(on, Ordering::Relaxed);
+    }
+
+    #[cfg_attr(not(any(windows, feature = "pipewire")), allow(dead_code))]
+    fn microphone(&self) -> bool {
+        self.microphone.load(Ordering::Relaxed)
     }
 
     pub fn set_fps(&self, fps: u32) {
@@ -104,15 +124,19 @@ pub struct Cameras {
 }
 
 impl Cameras {
-    pub fn start(frames: Arc<FrameStore>, size: (u32, u32)) -> Self {
-        let output = Output::new(frames, size);
+    pub fn start(frames: Arc<FrameStore>, audio: Arc<AudioBuffer>, size: (u32, u32)) -> Self {
+        let output = Output::new(frames, audio, size);
         let backends: &[(&str, fn(&Arc<Output>))] = &[
             #[cfg(target_os = "linux")]
             ("v4l2", v4l2::run),
             #[cfg(all(target_os = "linux", feature = "pipewire"))]
             ("pipewire", pipewire::run),
+            #[cfg(all(target_os = "linux", feature = "pipewire"))]
+            ("microphone", pw_mic::run),
             #[cfg(windows)]
             ("shm", shm::run),
+            #[cfg(windows)]
+            ("microphone", shm::run_microphone),
         ];
         let threads = backends
             .iter()
