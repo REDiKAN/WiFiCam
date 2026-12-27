@@ -176,6 +176,30 @@ class StreamServer(
         private var closed = false
         private var encoder: CameraEncoder? = null
         private var selectedCamera = "front"
+
+        // Состояние фонаря для STATUS (обновляется из callback'ов CameraEncoder)
+        @Volatile
+        private var torchAvailable = false
+
+        @Volatile
+        private var torchOn = false
+
+        @Volatile
+        private var streamingNow = false
+
+        @Volatile
+        private var streamWidth = 0
+
+        @Volatile
+        private var streamHeight = 0
+
+        @Volatile
+        private var streamRotation = 0
+
+        // Номер текущего пайплайна: callback'и от старого (остановленного) энкодера игнорируются
+        @Volatile
+        private var pipelineGeneration = 0
+
         private var reqWidth = 1920
         private var reqHeight = 1080
         private var reqFps = 30
@@ -208,12 +232,18 @@ class StreamServer(
                 if (frame.first == MSG_CONTROL) {
                     try {
                         val cmd = JSONObject(String(frame.second, Charsets.UTF_8))
-                        if (cmd.optString("cmd") == "set_camera") {
-                            val cam = if (cmd.optString("camera") == "back") "back" else "front"
-                            if (cam != selectedCamera) {
-                                selectedCamera = cam
-                                updateState { it.copy(camera = selectedCamera, streaming = false) }
-                                startPipeline()
+                        when (cmd.optString("cmd")) {
+                            "set_camera" -> {
+                                val cam = if (cmd.optString("camera") == "back") "back" else "front"
+                                if (cam != selectedCamera) {
+                                    selectedCamera = cam
+                                    updateState { it.copy(camera = selectedCamera, streaming = false) }
+                                    startPipeline()
+                                }
+                            }
+
+                            "set_torch" -> {
+                                applyTorch(cmd.optBoolean("enabled", false))
                             }
                         }
                     } catch (_: Exception) {
@@ -240,15 +270,23 @@ class StreamServer(
             stopPipeline()
             if (closed) return
 
+            // Новая сессия камеры всегда начинается с выключенным фонарём
+            torchAvailable = false
+            torchOn = false
+            streamingNow = false
+            streamWidth = 0
+            streamHeight = 0
+            streamRotation = 0
             sendStatus("starting", selectedCamera, 0, 0, 0)
 
+            val gen = ++pipelineGeneration
             val enc = CameraEncoder(context, object : CameraEncoder.Callbacks {
                 override fun onConfig(data: ByteArray) {
-                    if (!closed) send(MSG_CONFIG, data)
+                    if (!closed && gen == pipelineGeneration) send(MSG_CONFIG, data)
                 }
 
                 override fun onFrame(data: ByteArray, ptsUs: Long, keyframe: Boolean) {
-                    if (closed) return
+                    if (closed || gen != pipelineGeneration) return
                     val payload = ByteArray(9 + data.size)
                     payload[0] = if (keyframe) 1 else 0
                     var v = ptsUs
@@ -261,7 +299,11 @@ class StreamServer(
                 }
 
                 override fun onStarted(camera: String, width: Int, height: Int, rotation: Int) {
-                    if (closed) return
+                    if (closed || gen != pipelineGeneration) return
+                    streamingNow = true
+                    streamWidth = width
+                    streamHeight = height
+                    streamRotation = rotation
                     sendStatus("streaming", camera, width, height, rotation)
                     updateState {
                         it.copy(
@@ -275,9 +317,22 @@ class StreamServer(
                 }
 
                 override fun onError(message: String) {
-                    if (closed) return
+                    if (closed || gen != pipelineGeneration) return
+                    streamingNow = false
+                    torchAvailable = false
+                    torchOn = false
                     sendStatus("error", selectedCamera, 0, 0, 0, message)
                     updateState { it.copy(streaming = false, message = message) }
+                }
+
+                override fun onTorchState(available: Boolean, on: Boolean) {
+                    if (closed || gen != pipelineGeneration) return
+                    torchAvailable = available
+                    torchOn = available && on
+                    // Во время трансляции сразу сообщаем ПК актуальное состояние фонаря
+                    if (streamingNow) {
+                        sendStatus("streaming", selectedCamera, streamWidth, streamHeight, streamRotation)
+                    }
                 }
             })
 
@@ -285,7 +340,22 @@ class StreamServer(
             enc.start(selectedCamera, reqWidth, reqHeight, reqFps, reqBitrate, displayRotationDegrees())
         }
 
+        /** Обработка CONTROL set_torch: применяем только если пайплайн активен и вспышка есть. */
+        private fun applyTorch(enabled: Boolean) {
+            val enc = encoder
+            if (enc == null || (enabled && !torchAvailable)) {
+                // Фонаря нет или камера ещё не готова — он остаётся выключенным
+                if (torchOn) {
+                    torchOn = false
+                    if (streamingNow) sendStatus("streaming", selectedCamera, streamWidth, streamHeight, streamRotation)
+                }
+                return
+            }
+            enc.setTorch(enabled)
+        }
+
         private fun stopPipeline() {
+            pipelineGeneration++
             val enc = encoder
             encoder = null
             if (enc != null) {
@@ -323,6 +393,8 @@ class StreamServer(
                 .put("width", width)
                 .put("height", height)
                 .put("rotation", rotation)
+                .put("torchAvailable", torchAvailable)
+                .put("torch", torchOn)
             if (error != null) json.put("error", error)
             send(MSG_STATUS, json.toString().toByteArray(Charsets.UTF_8))
         }

@@ -84,6 +84,20 @@ public sealed class StreamClient : IDisposable
         }
     }
 
+    /// <summary>Команда телефону: включить/выключить фонарик (вспышку).</summary>
+    public void SendTorch(bool enabled)
+    {
+        if (!_running) return;
+        try
+        {
+            SendFrame(MsgControl, JsonSerializer.SerializeToUtf8Bytes(new { cmd = "set_torch", enabled }));
+        }
+        catch (Exception ex)
+        {
+            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+        }
+    }
+
     private void SendFrame(byte type, byte[] payload)
     {
         lock (_sendLock)

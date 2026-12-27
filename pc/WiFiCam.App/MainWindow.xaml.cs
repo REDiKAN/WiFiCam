@@ -232,6 +232,7 @@ public partial class MainWindow : Window
     private void StartConnect(PhoneDevice phone)
     {
         CloseClientQuietly();
+        ResetTorchState();
 
         _connecting = true;
         _connected = false;
@@ -335,6 +336,7 @@ public partial class MainWindow : Window
             _streaming = false;
         }
 
+        ApplyTorchStatus(st);
         RefreshStatus();
     }
 
@@ -360,6 +362,7 @@ public partial class MainWindow : Window
         _pipeline.Clear();
         _lastRenderedFrameId = -1;
         client.Stop();
+        ResetTorchState();
 
         RefreshStatus();
         UpdateButtons();
@@ -466,6 +469,7 @@ public partial class MainWindow : Window
         bool canClick = _wantConnected || PhonesList.SelectedItem is PhoneDevice;
         if (ConnectBtn.IsEnabled != canClick) ConnectBtn.IsEnabled = canClick;
         if (PhonesList.IsEnabled == _wantConnected) PhonesList.IsEnabled = !_wantConnected;
+        UpdateTorchButton();
     }
 
     private void UpdateCameraButtons()
@@ -561,6 +565,7 @@ public partial class MainWindow : Window
         _pipeline.Mirror = _settings.MirrorFor(camera);
         BtnMirror.IsChecked = _pipeline.Mirror;
         UpdateCameraButtons();
+        ResetTorchState(); // при смене камеры фонарь на телефоне гаснет
 
         if (_client != null && _connected)
         {

@@ -33,6 +33,8 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
         fun onFrame(data: ByteArray, ptsUs: Long, keyframe: Boolean)
         fun onStarted(camera: String, width: Int, height: Int, rotation: Int)
         fun onError(message: String)
+        /** Фактическое состояние фонаря: доступен ли он текущей камере и горит ли сейчас. */
+        fun onTorchState(available: Boolean, on: Boolean)
     }
 
     private val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -47,6 +49,13 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
     private var surface: Surface? = null
     private var outputThread: Thread? = null
 
+    // Фонарик (только handler-поток)
+    private var torchCameraId: String? = null
+    private var torchAvailable = false
+    private var torchOn = false
+    private var torchRequested = false
+    private var requestBuilder: CaptureRequest.Builder? = null
+
     @Volatile
     private var outputRunning = false
 
@@ -54,6 +63,11 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
         camera: String, reqWidth: Int, reqHeight: Int, fps: Int, bitrate: Int, displayRotationDegrees: Int
     ) {
         handler.post { startInternal(camera, reqWidth, reqHeight, fps, bitrate, displayRotationDegrees) }
+    }
+
+    /** Включает/выключает фонарик; результат придёт через [Callbacks.onTorchState]. */
+    fun setTorch(enabled: Boolean) {
+        handler.post { setTorchInternal(enabled) }
     }
 
     /** Останавливает камеру и кодировщик и ждёт завершения (до 2,5 с). */
@@ -80,10 +94,18 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
         generation++
         outputRunning = false
 
+        // Фонарь гасим при остановке/переключении камеры
+        val torchId = if (torchOn) torchCameraId else null
+        resetTorch()
+
         try { session?.close() } catch (_: Exception) {}
         session = null
         try { cameraDevice?.close() } catch (_: Exception) {}
         cameraDevice = null
+        if (torchId != null) {
+            // Страховка: если фонарь включался через setTorchMode, закрытие камеры его не погасит
+            try { manager.setTorchMode(torchId, false) } catch (_: Exception) {}
+        }
 
         val t = outputThread
         outputThread = null
@@ -136,7 +158,7 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
                 }
             }
             if (cameraId == null) {
-                callbacks.onError("Камера не найдена")
+                failStart("Камера не найдена")
                 return
             }
             val id = cameraId
@@ -144,13 +166,17 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
             val actualCamera = if (isFront) "front" else "back"
 
             val ch = manager.getCameraCharacteristics(id)
+            // Характеристика может отсутствовать (null) — считаем, что вспышки нет.
+            // На фронтальной камере фонарь всегда недоступен.
+            torchAvailable = !isFront && ch.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            torchCameraId = id
             val sensorOrientation = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
             val raw = if (isFront) sensorOrientation + displayDegrees else sensorOrientation - displayDegrees
             val rotation = if (((raw % 360) + 360) % 360 == 180) 180 else 0
 
             val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             if (map == null) {
-                callbacks.onError("Камера не поддерживается")
+                failStart("Камера не поддерживается")
                 return
             }
             val sizes = try {
@@ -160,7 +186,7 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
             }
             val chosen = chooseSize(sizes, reqWidth, reqHeight)
             if (chosen == null) {
-                callbacks.onError("Не найден подходящий размер кадра")
+                failStart("Не найден подходящий размер кадра")
                 return
             }
             val w = chosen.first
@@ -202,7 +228,7 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
                             )
                         }
                         if (fpsRange != null) req.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
-                        val request = req.build()
+                        if (torchAvailable) req.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
 
                         @Suppress("DEPRECATION")
                         cam.createCaptureSession(listOf(s), object : CameraCaptureSession.StateCallback() {
@@ -220,35 +246,120 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
                                         start()
                                     }
                                     outputThread = t
-                                    sess.setRepeatingRequest(request, null, handler)
+                                    // Если фонарь попросили до готовности сессии — сразу включаем его в запросе
+                                    if (torchAvailable) {
+                                        req.set(
+                                            CaptureRequest.FLASH_MODE,
+                                            if (torchRequested) CameraMetadata.FLASH_MODE_TORCH
+                                            else CameraMetadata.FLASH_MODE_OFF
+                                        )
+                                    }
+                                    sess.setRepeatingRequest(req.build(), null, handler)
+                                    requestBuilder = req
+                                    torchOn = torchAvailable && torchRequested
+                                    callbacks.onTorchState(torchAvailable, torchOn)
                                     callbacks.onStarted(actualCamera, w, h, rotation)
                                 } catch (e: Exception) {
-                                    callbacks.onError("Не удалось запустить кодировщик: ${e.message}")
+                                    failStart("Не удалось запустить кодировщик: ${e.message}")
                                 }
                             }
 
                             override fun onConfigureFailed(sess: CameraCaptureSession) {
-                                callbacks.onError("Не удалось настроить сессию камеры")
+                                if (gen == generation) failStart("Не удалось настроить сессию камеры")
                             }
                         }, handler)
                     } catch (e: Exception) {
-                        callbacks.onError("Ошибка камеры: ${e.message}")
+                        if (gen == generation) failStart("Ошибка камеры: ${e.message}")
                     }
                 }
 
                 override fun onDisconnected(cam: CameraDevice) {
                     cam.close()
-                    if (gen == generation) callbacks.onError("Камера отключена")
+                    if (gen == generation) {
+                        resetTorch()
+                        callbacks.onTorchState(false, false)
+                        callbacks.onError("Камера отключена")
+                    }
                 }
 
                 override fun onError(cam: CameraDevice, error: Int) {
                     cam.close()
-                    if (gen == generation) callbacks.onError("Ошибка камеры ($error)")
+                    if (gen == generation) {
+                        resetTorch()
+                        callbacks.onTorchState(false, false)
+                        callbacks.onError("Ошибка камеры ($error)")
+                    }
                 }
             }, handler)
         } catch (e: Exception) {
-            callbacks.onError("Ошибка запуска камеры: ${e.message}")
+            failStart("Ошибка запуска камеры: ${e.message}")
         }
+    }
+
+    /** Ошибка запуска: фонарь считаем недоступным и выключенным, затем сообщаем об ошибке. */
+    private fun failStart(message: String) {
+        resetTorch()
+        callbacks.onTorchState(false, false)
+        callbacks.onError(message)
+    }
+
+    /** Сбрасывает состояние фонаря (выключен, недоступен) и при необходимости гасит его через CameraManager. */
+    private fun resetTorch() {
+        val wasOn = torchOn
+        val id = torchCameraId
+        requestBuilder = null
+        torchOn = false
+        torchRequested = false
+        torchAvailable = false
+        torchCameraId = null
+        if (wasOn && id != null) {
+            try { manager.setTorchMode(id, false) } catch (_: Exception) {}
+        }
+    }
+
+    /** Применяет режим фонаря на handler-потоке и сообщает фактическое состояние. */
+    private fun setTorchInternal(enabled: Boolean) {
+        if (!torchAvailable || torchCameraId == null) {
+            // Вспышки нет или камера уже недоступна — фонарь всегда выключен
+            torchRequested = false
+            torchOn = false
+            callbacks.onTorchState(torchAvailable, false)
+            return
+        }
+
+        // Основной путь — FLASH_MODE в repeating request
+        val sess = session
+        val req = requestBuilder
+        if (sess != null && req != null) {
+            try {
+                req.set(
+                    CaptureRequest.FLASH_MODE,
+                    if (enabled) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF
+                )
+                sess.setRepeatingRequest(req.build(), null, handler)
+                torchRequested = enabled
+                torchOn = enabled
+                callbacks.onTorchState(torchAvailable, torchOn)
+                return
+            } catch (_: Exception) {
+                // не получилось — пробуем запасной вариант ниже
+            }
+        }
+
+        // Запасной путь — CameraManager.setTorchMode (например, до готовности сессии)
+        val id = torchCameraId
+        try {
+            if (id == null) throw IllegalStateException("нет камеры")
+            manager.setTorchMode(id, enabled)
+        } catch (_: Exception) {
+            torchRequested = false
+            torchOn = false
+            callbacks.onTorchState(torchAvailable, false)
+            return
+        }
+        torchRequested = enabled
+        torchOn = enabled
+        callbacks.onTorchState(torchAvailable, torchOn)
     }
 
     /** Создаёт H.264-кодировщик с входным Surface; при отказе из-за KEY_LOW_LATENCY пробует без него. */

@@ -20,6 +20,10 @@ public sealed class StreamStatusDto
     public int Height { get; set; }
     public int Rotation { get; set; }
     public string? Error { get; set; }
+
+    // Фонарик: старые версии телефона эти поля не присылают — тогда остаётся null
+    public bool? Torch { get; set; }
+    public bool? TorchAvailable { get; set; }
 }
 
 /// <summary>Параметры, передаваемые телефону в HELLO.</summary>

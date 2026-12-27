@@ -229,6 +229,9 @@
                         <ToggleButton x:Name="BtnMirror" Content="Зеркало (горизонтальное отражение)"
                                       Style="{StaticResource PillToggle}" Margin="0,8,0,0"
                                       Click="BtnMirror_Click"/>
+                        <ToggleButton x:Name="BtnTorch" Content="Фонарик"
+                                      Style="{StaticResource PillToggle}" Margin="0,8,0,0"
+                                      IsEnabled="False" Click="BtnTorch_Click"/>
                     </StackPanel>
                 </Border>
 
