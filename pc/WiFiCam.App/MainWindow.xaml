@@ -1,0 +1,286 @@
+<Window x:Class="WiFiCam.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="WiFiCam" Height="810" Width="1100" MinHeight="720" MinWidth="1000"
+        WindowStartupLocation="CenterScreen"
+        Background="#0E1117" Foreground="#E8ECF2"
+        FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display">
+    <Window.Resources>
+        <SolidColorBrush x:Key="CardBg" Color="#161B24"/>
+        <SolidColorBrush x:Key="CardBorder" Color="#242C3A"/>
+        <SolidColorBrush x:Key="MutedBrush" Color="#8B95A7"/>
+
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource CardBg}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource CardBorder}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="13"/>
+            <Setter Property="Margin" Value="0,0,0,10"/>
+        </Style>
+
+        <Style x:Key="SectionTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{StaticResource MutedBrush}"/>
+            <Setter Property="Margin" Value="0,0,0,6"/>
+        </Style>
+
+        <Style x:Key="PrimaryButton" TargetType="Button">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Background" Value="#3B7BFF"/>
+            <Setter Property="Padding" Value="14,10"/>
+            <Setter Property="FontSize" Value="13.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#528BFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2F66DB"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PillToggle" TargetType="ToggleButton">
+            <Setter Property="Foreground" Value="#DCE3EE"/>
+            <Setter Property="Background" Value="#1E2430"/>
+            <Setter Property="BorderBrush" Value="#2E3646"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,8"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#262E3D"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2B4F8F"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#4C8DFF"/>
+                                <Setter Property="Foreground" Value="White"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PhonesListStyle" TargetType="ListBox">
+            <Setter Property="Background" Value="#0E131B"/>
+            <Setter Property="BorderBrush" Value="#2A3242"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Foreground" Value="#E8ECF2"/>
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+            <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+            <Setter Property="Padding" Value="2"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBox">
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ScrollViewer Focusable="False">
+                                <ItemsPresenter/>
+                            </ScrollViewer>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PhoneItemStyle" TargetType="ListBoxItem">
+            <Setter Property="Foreground" Value="#E8ECF2"/>
+            <Setter Property="Padding" Value="8,6"/>
+            <Setter Property="Margin" Value="2"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#1C2330"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#26406B"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkCheck" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="#DCE3EE"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,4,16,0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="16">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="376"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- Превью -->
+        <Border Grid.Column="0" Background="#04060A" BorderBrush="{StaticResource CardBorder}"
+                BorderThickness="1" CornerRadius="12" ClipToBounds="True">
+            <Grid>
+                <Image x:Name="PreviewImage" Stretch="Uniform"
+                       RenderOptions.BitmapScalingMode="HighQuality"/>
+                <TextBlock x:Name="NoSignalText" Text="Нет сигнала" Foreground="#4E5A6E" FontSize="20"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="12"
+                        Background="#B8000000" CornerRadius="13" Padding="11,6">
+                    <StackPanel Orientation="Horizontal">
+                        <Ellipse x:Name="StatusDot" Width="9" Height="9" Fill="#8A94A6"
+                                 VerticalAlignment="Center" Margin="0,0,7,0"/>
+                        <TextBlock x:Name="StatusOverlayText" Text="Отключено" FontSize="12"/>
+                    </StackPanel>
+                </Border>
+                <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="12"
+                        Background="#B8000000" CornerRadius="13" Padding="11,6">
+                    <TextBlock x:Name="StreamInfoText" Text="—" FontSize="12"/>
+                </Border>
+            </Grid>
+        </Border>
+
+        <!-- Панель управления -->
+        <ScrollViewer Grid.Column="1" Margin="16,0,0,0" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+                <TextBlock Text="WiFiCam" FontSize="24" FontWeight="Bold"/>
+                <TextBlock Text="Телефон как веб-камера для Discord" Foreground="{StaticResource MutedBrush}"
+                           Margin="0,2,0,10"/>
+
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="ТЕЛЕФОН" Style="{StaticResource SectionTitle}"/>
+                        <ListBox x:Name="PhonesList" Height="86" Style="{StaticResource PhonesListStyle}"
+                                 ItemContainerStyle="{StaticResource PhoneItemStyle}"
+                                 SelectionChanged="PhonesList_SelectionChanged">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Name}" Foreground="#E8ECF2" FontWeight="SemiBold"/>
+                                        <TextBlock Text="{Binding Ip}" Foreground="{StaticResource MutedBrush}"
+                                                   FontSize="11"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                        <TextBlock x:Name="PhonesHintText" Text="Поиск телефонов в сети…"
+                                   Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                                   Margin="2,5,0,8"/>
+                        <Button x:Name="ConnectBtn" Content="Подключиться"
+                                Style="{StaticResource PrimaryButton}" Click="ConnectBtn_Click"/>
+                        <TextBlock x:Name="StatusDetailText" TextWrapping="Wrap" Foreground="#B9C3D3"
+                                   FontSize="12" Margin="2,10,0,0" LineHeight="17"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="КАМЕРА И ЗЕРКАЛО" Style="{StaticResource SectionTitle}"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <ToggleButton x:Name="BtnBack" Grid.Column="0" Content="Основная"
+                                          Style="{StaticResource PillToggle}" Click="BtnBack_Click"/>
+                            <ToggleButton x:Name="BtnFront" Grid.Column="2" Content="Фронтальная"
+                                          Style="{StaticResource PillToggle}" Click="BtnFront_Click"/>
+                        </Grid>
+                        <ToggleButton x:Name="BtnMirror" Content="Зеркало (горизонтальное отражение)"
+                                      Style="{StaticResource PillToggle}" Margin="0,8,0,0"
+                                      Click="BtnMirror_Click"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="НАСТРОЙКИ" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock Text="Разрешение" Foreground="#B9C3D3" FontSize="12" Margin="0,0,0,6"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <ToggleButton x:Name="BtnRes1080" Grid.Column="0" Content="1080p (1920×1080)"
+                                          Style="{StaticResource PillToggle}" Click="BtnRes1080_Click"/>
+                            <ToggleButton x:Name="BtnRes720" Grid.Column="2" Content="720p (1280×720)"
+                                          Style="{StaticResource PillToggle}" Click="BtnRes720_Click"/>
+                        </Grid>
+                        <TextBlock Text="Камера при запуске" Foreground="#B9C3D3" FontSize="12"
+                                   Margin="0,10,0,6"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <ToggleButton x:Name="BtnDefFront" Grid.Column="0" Content="Фронтальная"
+                                          Style="{StaticResource PillToggle}" Click="BtnDefFront_Click"/>
+                            <ToggleButton x:Name="BtnDefBack" Grid.Column="2" Content="Основная"
+                                          Style="{StaticResource PillToggle}" Click="BtnDefBack_Click"/>
+                        </Grid>
+                        <TextBlock Text="Зеркало по умолчанию (при переключении камеры)"
+                                   Foreground="#B9C3D3" FontSize="12" Margin="0,10,0,4"/>
+                        <StackPanel Orientation="Horizontal">
+                            <CheckBox x:Name="MirrorFrontCheck" Content="Фронтальная"
+                                      Style="{StaticResource DarkCheck}" Click="MirrorDefault_Click"/>
+                            <CheckBox x:Name="MirrorBackCheck" Content="Основная"
+                                      Style="{StaticResource DarkCheck}" Click="MirrorDefault_Click"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border x:Name="VcamWarning" Style="{StaticResource Card}" Background="#2A2113"
+                        BorderBrush="#6B5220" Visibility="Collapsed">
+                    <TextBlock TextWrapping="Wrap" Foreground="#F2D08A" FontSize="12" LineHeight="17"
+                               Text="Виртуальная камера не зарегистрирована. Запустите от имени администратора C:\WiFiCam\scripts\install.ps1 — после этого «WiFiCam Virtual Camera» появится в Discord."/>
+                </Border>
+
+                <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                           LineHeight="16" Margin="2,0,2,8"
+                           Text="В Discord: Настройки пользователя → Голос и видео → Камера → «WiFiCam Virtual Camera»."/>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Window>

@@ -1,0 +1,30 @@
+# Артефакты сборки
+dist/
+build_release/
+logs/
+*.log
+pc/WiFiCamVirtualCam/build/
+pc/WiFiCam.App/bin/
+pc/WiFiCam.App/obj/
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore.properties
+keystore/
+
+# Сторонние бинарники (скачиваются скриптами, в репозиторий не входят)
+third_party/
+
+# Тестовые артефакты
+test/*.avi
+test/*.mp4
+test/*.png
+test/*.h264
+test/*.log
+
+# IDE
+.vs/
+.idea/
+*.user

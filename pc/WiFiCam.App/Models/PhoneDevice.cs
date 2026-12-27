@@ -1,0 +1,26 @@
+namespace WiFiCam.Models;
+
+public sealed class PhoneDevice
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Ip { get; init; } = "";
+    public int Port { get; init; } = 45891;
+    public DateTime LastSeenUtc { get; init; }
+
+    public override string ToString() => Name;
+}
+
+/// <summary>Сообщение STATUS (0x03) от телефона.</summary>
+public sealed class StreamStatusDto
+{
+    public string? State { get; set; }
+    public string? Camera { get; set; }
+    public int Width { get; set; }
+    public int Height { get; set; }
+    public int Rotation { get; set; }
+    public string? Error { get; set; }
+}
+
+/// <summary>Параметры, передаваемые телефону в HELLO.</summary>
+public sealed record HelloConfig(int Width, int Height, int Fps, int Bitrate, string Camera);

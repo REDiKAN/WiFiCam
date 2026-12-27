@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>WiFiCam</AssemblyName>
+    <RootNamespace>WiFiCam</RootNamespace>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Version>1.0.0</Version>
+    <Product>WiFiCam</Product>
+    <SatelliteResourceLanguages>ru</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="FFmpeg.AutoGen" Version="8.1.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- FFmpeg n8.1 shared: нужны только avcodec/avutil (+ зависимости swresample/swscale) -->
+    <None Include="..\..\third_party\ffmpeg\bin\avcodec-62.dll" CopyToOutputDirectory="PreserveNewest" Link="avcodec-62.dll" />
+    <None Include="..\..\third_party\ffmpeg\bin\avutil-60.dll" CopyToOutputDirectory="PreserveNewest" Link="avutil-60.dll" />
+    <None Include="..\..\third_party\ffmpeg\bin\swresample-6.dll" CopyToOutputDirectory="PreserveNewest" Link="swresample-6.dll" />
+    <None Include="..\..\third_party\ffmpeg\bin\swscale-9.dll" CopyToOutputDirectory="PreserveNewest" Link="swscale-9.dll" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,633 @@
+using System.Collections.ObjectModel;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using WiFiCam.Models;
+using WiFiCam.Services;
+
+namespace WiFiCam;
+
+public partial class MainWindow : Window
+{
+    private const string VirtualCamClsid = "{8E1B7C4A-6D2F-4A93-B5C8-1F7E9D3A2B64}";
+    private const string VirtualCamCategoryInstanceKey =
+        @"CLSID\{860BB310-5D01-11d0-BD3B-00A0C911CE86}\Instance\{8E1B7C4A-6D2F-4A93-B5C8-1F7E9D3A2B64}";
+
+    private const int PreviewWidth = 960;
+    private const int PreviewHeight = 540;
+
+    private static readonly Brush DotGray = Freeze(new SolidColorBrush(Color.FromRgb(0x8A, 0x94, 0xA6)));
+    private static readonly Brush DotYellow = Freeze(new SolidColorBrush(Color.FromRgb(0xF0, 0xB4, 0x3C)));
+    private static readonly Brush DotGreen = Freeze(new SolidColorBrush(Color.FromRgb(0x3F, 0xD1, 0x8A)));
+
+    private static Brush Freeze(Brush b)
+    {
+        b.Freeze();
+        return b;
+    }
+
+    private readonly SettingsService _settingsService = new();
+    private readonly AppSettings _settings;
+    private readonly DiscoveryService _discovery = new();
+    private readonly VideoPipeline _pipeline = new();
+    private readonly ObservableCollection<PhoneDevice> _phones = new();
+
+    private StreamClient? _client;
+    private readonly WriteableBitmap _previewBitmap;
+    private readonly DispatcherTimer _timer;
+    private bool _initializing = true;
+
+    // Состояние сессии
+    private bool _wantConnected;
+    private bool _connecting;
+    private bool _connected;
+    private bool _streaming;
+    private string? _targetId;
+    private string? _targetName;
+    private DateTime _lastAttemptUtc = DateTime.MinValue;
+    private string _selectedCamera;
+    private string _helloCamera = "";
+    private string _activeCamera;
+    private string? _lastError;
+    private long _lastRenderedFrameId = -1;
+    private long _lastHousekeepingTick;
+    private bool _noSignalShown = true;
+    private bool _closing;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+
+        _settings = _settingsService.Load();
+        _selectedCamera = _settings.DefaultCamera;
+        _activeCamera = _selectedCamera;
+        _targetId = _settings.LastPhoneId;
+        _targetName = _settings.LastPhoneName;
+        _wantConnected = !string.IsNullOrWhiteSpace(_targetId);
+
+        Log.Write($"APP START res={_settings.Resolution} defaultCam={_settings.DefaultCamera} last={_targetId} want={_wantConnected}");
+
+        _pipeline.Mirror = _settings.MirrorFor(_selectedCamera);
+        _pipeline.Rotation = 0;
+
+        _previewBitmap = new WriteableBitmap(PreviewWidth, PreviewHeight, 96, 96, PixelFormats.Bgra32, null);
+        PreviewImage.Source = _previewBitmap;
+        PhonesList.ItemsSource = _phones;
+
+        ApplySettingsToUi();
+        VcamWarning.Visibility = IsVirtualCameraRegistered() ? Visibility.Collapsed : Visibility.Visible;
+
+        _discovery.Start();
+
+        _timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
+        _timer.Tick += Timer_Tick;
+        _timer.Start();
+
+        _initializing = false;
+        UpdateCameraButtons();
+        BtnMirror.IsChecked = _pipeline.Mirror;
+        Housekeeping();
+
+        Closing += MainWindow_Closing;
+    }
+
+    // ------------------------------------------------------------------ таймер
+
+    private void Timer_Tick(object? sender, EventArgs e)
+    {
+        RenderPreview();
+
+        long now = Environment.TickCount64;
+        if (now - _lastHousekeepingTick >= 250)
+        {
+            _lastHousekeepingTick = now;
+            Housekeeping();
+        }
+    }
+
+    private void RenderPreview()
+    {
+        long fid = _pipeline.FrameId;
+        if (fid == _lastRenderedFrameId) return;
+        _lastRenderedFrameId = fid;
+
+        bool drawn;
+        _previewBitmap.Lock();
+        try
+        {
+            drawn = _pipeline.DrawPreview(_previewBitmap.BackBuffer, _previewBitmap.BackBufferStride,
+                PreviewWidth, PreviewHeight);
+            if (!drawn)
+            {
+                unsafe
+                {
+                    var span = new Span<byte>((void*)_previewBitmap.BackBuffer,
+                        _previewBitmap.BackBufferStride * PreviewHeight);
+                    span.Clear();
+                }
+            }
+            _previewBitmap.AddDirtyRect(new Int32Rect(0, 0, PreviewWidth, PreviewHeight));
+        }
+        finally
+        {
+            _previewBitmap.Unlock();
+        }
+
+        bool showNoSignal = !drawn;
+        if (showNoSignal != _noSignalShown)
+        {
+            _noSignalShown = showNoSignal;
+            NoSignalText.Visibility = showNoSignal ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    // ------------------------------------------------------------- обслуживание
+
+    private void Housekeeping()
+    {
+        if (_closing) return;
+        SyncPhones();
+        TryAutoConnect();
+        RefreshStatus();
+        UpdateButtons();
+    }
+
+    private void SyncPhones()
+    {
+        var snapshot = _discovery.GetSnapshot();
+
+        for (int i = _phones.Count - 1; i >= 0; i--)
+        {
+            if (!snapshot.Any(s => s.Id == _phones[i].Id))
+                _phones.RemoveAt(i);
+        }
+
+        foreach (var s in snapshot)
+        {
+            PhoneDevice? existing = null;
+            for (int i = 0; i < _phones.Count; i++)
+            {
+                if (_phones[i].Id == s.Id)
+                {
+                    existing = _phones[i];
+                    break;
+                }
+            }
+            if (existing == null)
+            {
+                _phones.Add(s);
+            }
+            else if (existing.Name != s.Name || existing.Ip != s.Ip || existing.Port != s.Port)
+            {
+                int idx = _phones.IndexOf(existing);
+                _phones[idx] = s;
+            }
+        }
+
+        PhonesHintText.Text = _phones.Count == 0
+            ? "Поиск телефонов в сети…"
+            : $"Найдено устройств: {_phones.Count}";
+
+        if (_wantConnected)
+        {
+            var target = _phones.FirstOrDefault(p => p.Id == _targetId);
+            if (!ReferenceEquals(PhonesList.SelectedItem, target))
+                PhonesList.SelectedItem = target; // может стать null, пока телефон не найден
+        }
+        else
+        {
+            var selected = PhonesList.SelectedItem as PhoneDevice;
+            if (selected != null)
+            {
+                var current = _phones.FirstOrDefault(p => p.Id == selected.Id);
+                if (current == null)
+                    PhonesList.SelectedItem = null;
+                else if (!ReferenceEquals(current, selected))
+                    PhonesList.SelectedItem = current;
+            }
+            else if (_targetId != null)
+            {
+                var target = _phones.FirstOrDefault(p => p.Id == _targetId);
+                if (target != null) PhonesList.SelectedItem = target;
+            }
+            else if (_phones.Count > 0)
+            {
+                PhonesList.SelectedItem = _phones[0];
+            }
+        }
+    }
+
+    private void TryAutoConnect()
+    {
+        if (!_wantConnected || _connecting || _connected) return;
+        var target = _phones.FirstOrDefault(p => p.Id == _targetId);
+        if (target == null) return;
+        if ((DateTime.UtcNow - _lastAttemptUtc).TotalMilliseconds < 1200) return;
+        StartConnect(target);
+    }
+
+    private void StartConnect(PhoneDevice phone)
+    {
+        CloseClientQuietly();
+
+        _connecting = true;
+        _connected = false;
+        _streaming = false;
+        _lastError = null;
+        _lastAttemptUtc = DateTime.UtcNow;
+        _targetId = phone.Id;
+        _targetName = phone.Name;
+        _activeCamera = _selectedCamera;
+        _helloCamera = _selectedCamera;
+
+        var (w, h, bitrate) = _settings.GetVideoParams();
+        var hello = new HelloConfig(w, h, 30, bitrate, _selectedCamera);
+        Log.Write($"StartConnect {phone.Name} {phone.Ip}:{phone.Port} hello={w}x{h}@{30} cam={_selectedCamera} bitrate={bitrate}");
+        var client = new StreamClient(_pipeline);
+        _client = client;
+
+        client.PhoneStatus += st => Dispatcher.InvokeAsync(() => OnPhoneStatus(client, st));
+        client.ErrorReceived += msg => Dispatcher.InvokeAsync(() => OnClientError(client, msg));
+        client.Closed += reason => Dispatcher.InvokeAsync(() => OnClientClosed(client, reason));
+
+        _pipeline.Clear();
+        _lastRenderedFrameId = -1;
+        RefreshStatus();
+        UpdateButtons();
+
+        string host = phone.Ip;
+        int port = phone.Port;
+        Task.Run(() =>
+        {
+            try
+            {
+                client.Connect(host, port, hello);
+                Dispatcher.InvokeAsync(() => OnConnectResult(client, null));
+            }
+            catch (Exception ex)
+            {
+                if (ex is AggregateException ae && ae.InnerException != null) ex = ae.InnerException;
+                string msg = ex.Message;
+                Dispatcher.InvokeAsync(() => OnConnectResult(client, msg));
+            }
+        });
+    }
+
+    private void OnConnectResult(StreamClient client, string? error)
+    {
+        if (!ReferenceEquals(client, _client)) return;
+        _connecting = false;
+
+        if (error != null)
+        {
+            Log.Write($"Connect FAILED: {error}");
+            _lastError = error;
+            _client = null;
+            _connected = false;
+            _streaming = false;
+            client.Stop();
+            _pipeline.Clear();
+            _lastRenderedFrameId = -1;
+            RefreshStatus();
+            UpdateButtons();
+            return;
+        }
+
+        Log.Write("Connect OK");
+        _connected = true;
+        _lastError = null;
+        _settings.LastPhoneId = _targetId;
+        _settings.LastPhoneName = _targetName;
+        _settingsService.Save(_settings);
+
+        if (_helloCamera != _selectedCamera)
+            client.SendCamera(_selectedCamera);
+
+        RefreshStatus();
+        UpdateButtons();
+    }
+
+    private void OnPhoneStatus(StreamClient client, StreamStatusDto st)
+    {
+        if (!ReferenceEquals(client, _client)) return;
+        Log.Write($"PhoneStatus state={st.State} cam={st.Camera} {st.Width}x{st.Height} rot={st.Rotation} err={st.Error}");
+        _connecting = false;
+        _connected = true;
+
+        if (!string.IsNullOrEmpty(st.Camera)) _activeCamera = st.Camera!;
+        if (!string.IsNullOrEmpty(st.Error)) _lastError = st.Error;
+        if (st.Rotation == 0 || st.Rotation == 180) _pipeline.Rotation = st.Rotation;
+
+        if (st.State == "streaming")
+        {
+            _streaming = true;
+            _lastError = null;
+        }
+        else if (st.State == "starting")
+        {
+            _streaming = false;
+        }
+        else if (st.State == "error")
+        {
+            _streaming = false;
+        }
+
+        RefreshStatus();
+    }
+
+    private void OnClientError(StreamClient client, string message)
+    {
+        if (!ReferenceEquals(client, _client)) return;
+        _lastError = message;
+        RefreshStatus();
+    }
+
+    private void OnClientClosed(StreamClient client, string reason)
+    {
+        if (!ReferenceEquals(client, _client)) return;
+        Log.Write($"ClientClosed: {reason} wasConnected={_connected} want={_wantConnected}");
+        _client = null;
+        _connecting = false;
+        bool wasConnected = _connected;
+        _connected = false;
+        _streaming = false;
+        _lastAttemptUtc = DateTime.UtcNow;
+        if (wasConnected || _lastError == null) _lastError = reason;
+
+        _pipeline.Clear();
+        _lastRenderedFrameId = -1;
+        client.Stop();
+
+        RefreshStatus();
+        UpdateButtons();
+    }
+
+    private void CloseClientQuietly()
+    {
+        var c = _client;
+        _client = null;
+        if (c != null)
+        {
+            try { c.Stop(); } catch { }
+        }
+    }
+
+    private void ReconnectNow()
+    {
+        Log.Write($"ReconnectNow selectedCam={_selectedCamera} res={_settings.Resolution}");
+        CloseClientQuietly();
+        _connecting = false;
+        _connected = false;
+        _streaming = false;
+        _lastError = null;
+        _lastAttemptUtc = DateTime.MinValue;
+        _pipeline.Clear();
+        _lastRenderedFrameId = -1;
+        Housekeeping();
+    }
+
+    // -------------------------------------------------------------- отображение
+
+    private void RefreshStatus()
+    {
+        if (_closing) return;
+
+        string overlay;
+        string detail;
+        Brush dot;
+
+        if (_wantConnected)
+        {
+            bool targetPresent = _phones.Any(p => p.Id == _targetId);
+            string name = string.IsNullOrWhiteSpace(_targetName) ? "телефон" : _targetName!;
+
+            if (_connecting)
+            {
+                overlay = "Подключение…";
+                dot = DotYellow;
+                detail = $"Подключение к «{name}»…";
+            }
+            else if (_connected && _streaming)
+            {
+                overlay = "Трансляция";
+                dot = DotGreen;
+                string cam = _activeCamera == "back" ? "основная" : "фронтальная";
+                detail = $"Камера: {cam} · {_pipeline.Width}×{_pipeline.Height} · {_pipeline.Fps} к/с";
+            }
+            else if (_connected)
+            {
+                overlay = "Подключено";
+                dot = DotYellow;
+                detail = string.IsNullOrEmpty(_lastError)
+                    ? "Ожидание видеопотока…"
+                    : $"Ошибка камеры на телефоне: {_lastError}";
+            }
+            else if (targetPresent)
+            {
+                overlay = "Переподключение…";
+                dot = DotYellow;
+                detail = string.IsNullOrEmpty(_lastError)
+                    ? "Повторное подключение…"
+                    : $"{_lastError}. Повторное подключение…";
+            }
+            else
+            {
+                overlay = "Ожидание телефона";
+                dot = DotYellow;
+                detail = $"Телефон «{name}» не найден в сети. Запустите приложение WiFiCam на телефоне (тот же Wi-Fi).";
+            }
+        }
+        else
+        {
+            overlay = "Отключено";
+            dot = DotGray;
+            detail = _phones.Count == 0
+                ? "Запустите приложение WiFiCam на телефоне в той же Wi-Fi сети — телефон появится в списке."
+                : "Выберите телефон из списка и нажмите «Подключиться».";
+        }
+
+        if (StatusOverlayText.Text != overlay) StatusOverlayText.Text = overlay;
+        if (StatusDetailText.Text != detail) StatusDetailText.Text = detail;
+        if (!ReferenceEquals(StatusDot.Fill, dot)) StatusDot.Fill = dot;
+
+        string info = _connected && _pipeline.HasFrame
+            ? $"{_pipeline.Width}×{_pipeline.Height} · {_pipeline.Fps} к/с"
+            : "—";
+        if (StreamInfoText.Text != info) StreamInfoText.Text = info;
+    }
+
+    private void UpdateButtons()
+    {
+        string content = _wantConnected ? "Отключиться" : "Подключиться";
+        if (!Equals(ConnectBtn.Content, content)) ConnectBtn.Content = content;
+        bool canClick = _wantConnected || PhonesList.SelectedItem is PhoneDevice;
+        if (ConnectBtn.IsEnabled != canClick) ConnectBtn.IsEnabled = canClick;
+        if (PhonesList.IsEnabled == _wantConnected) PhonesList.IsEnabled = !_wantConnected;
+    }
+
+    private void UpdateCameraButtons()
+    {
+        BtnBack.IsChecked = _selectedCamera == "back";
+        BtnFront.IsChecked = _selectedCamera == "front";
+    }
+
+    private void ApplySettingsToUi()
+    {
+        BtnRes1080.IsChecked = _settings.Resolution != "720p";
+        BtnRes720.IsChecked = _settings.Resolution == "720p";
+        BtnDefFront.IsChecked = _settings.DefaultCamera != "back";
+        BtnDefBack.IsChecked = _settings.DefaultCamera == "back";
+        MirrorFrontCheck.IsChecked = _settings.MirrorFront;
+        MirrorBackCheck.IsChecked = _settings.MirrorBack;
+    }
+
+    private static bool IsVirtualCameraRegistered()
+    {
+        try
+        {
+            using var inst = Registry.ClassesRoot.OpenSubKey(VirtualCamCategoryInstanceKey);
+            if (inst == null) return false;
+            using var inproc = Registry.ClassesRoot.OpenSubKey($@"CLSID\{VirtualCamClsid}\InprocServer32");
+            return inproc != null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    // ------------------------------------------------------------ обработчики UI
+
+    private void PhonesList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing || _wantConnected) return;
+        if (PhonesList.SelectedItem is PhoneDevice p)
+        {
+            _targetId = p.Id;
+            _targetName = p.Name;
+            RefreshStatus();
+            UpdateButtons();
+        }
+    }
+
+    private void ConnectBtn_Click(object sender, RoutedEventArgs e)
+    {
+        Log.Write($"ConnectBtn want={_wantConnected} selected={(PhonesList.SelectedItem as PhoneDevice)?.Name}");
+        if (_wantConnected)
+        {
+            _wantConnected = false;
+            CloseClientQuietly();
+            _connecting = false;
+            _connected = false;
+            _streaming = false;
+            _lastError = null;
+            _pipeline.Clear();
+            _lastRenderedFrameId = -1;
+            Housekeeping();
+            return;
+        }
+
+        if (PhonesList.SelectedItem is PhoneDevice p)
+        {
+            _targetId = p.Id;
+            _targetName = p.Name;
+            _wantConnected = true;
+            _lastError = null;
+            _lastAttemptUtc = DateTime.MinValue;
+            _settings.LastPhoneId = p.Id;
+            _settings.LastPhoneName = p.Name;
+            _settingsService.Save(_settings);
+            Housekeeping();
+        }
+    }
+
+    private void BtnBack_Click(object sender, RoutedEventArgs e) => SelectCamera("back");
+    private void BtnFront_Click(object sender, RoutedEventArgs e) => SelectCamera("front");
+
+    private void SelectCamera(string camera)
+    {
+        Log.Write($"SelectCamera {camera} (was {_selectedCamera}) connected={_connected}");
+        if (_selectedCamera == camera)
+        {
+            UpdateCameraButtons();
+            return;
+        }
+
+        _selectedCamera = camera;
+        _activeCamera = camera;
+        _pipeline.Mirror = _settings.MirrorFor(camera);
+        BtnMirror.IsChecked = _pipeline.Mirror;
+        UpdateCameraButtons();
+
+        if (_client != null && _connected)
+        {
+            _streaming = false;
+            _client.SendCamera(camera);
+        }
+
+        RefreshStatus();
+    }
+
+    private void BtnMirror_Click(object sender, RoutedEventArgs e)
+    {
+        _pipeline.Mirror = BtnMirror.IsChecked == true;
+    }
+
+    private void BtnRes1080_Click(object sender, RoutedEventArgs e) => SetResolution("1080p");
+    private void BtnRes720_Click(object sender, RoutedEventArgs e) => SetResolution("720p");
+
+    private void SetResolution(string resolution)
+    {
+        Log.Write($"SetResolution {resolution} (was {_settings.Resolution}) want={_wantConnected} cam={_selectedCamera}");
+        if (_settings.Resolution != resolution)
+        {
+            _settings.Resolution = resolution;
+            _settingsService.Save(_settings);
+            if (_wantConnected)
+            {
+                ApplySettingsToUi();
+                ReconnectNow();
+                return;
+            }
+        }
+        ApplySettingsToUi();
+    }
+
+    private void BtnDefFront_Click(object sender, RoutedEventArgs e) => SetDefaultCamera("front");
+    private void BtnDefBack_Click(object sender, RoutedEventArgs e) => SetDefaultCamera("back");
+
+    private void SetDefaultCamera(string camera)
+    {
+        if (_settings.DefaultCamera != camera)
+        {
+            _settings.DefaultCamera = camera;
+            _settingsService.Save(_settings);
+        }
+        ApplySettingsToUi();
+    }
+
+    private void MirrorDefault_Click(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _settings.MirrorFront = MirrorFrontCheck.IsChecked == true;
+        _settings.MirrorBack = MirrorBackCheck.IsChecked == true;
+        _settingsService.Save(_settings);
+
+        // сразу применяем к текущей камере
+        _pipeline.Mirror = _settings.MirrorFor(_selectedCamera);
+        BtnMirror.IsChecked = _pipeline.Mirror;
+    }
+
+    private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        Log.Write("APP CLOSING");
+        _closing = true;
+        try { _timer.Stop(); } catch { }
+        try { _discovery.Dispose(); } catch { }
+        CloseClientQuietly();
+        try { _pipeline.Dispose(); } catch { }
+    }
+}

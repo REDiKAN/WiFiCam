@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Виртуальный телефон для проверки WiFiCam без реального Android-устройства.
+
+  - Отвечает на UDP-поиск ПК (порт 45890, WIFICAM_DISCOVER_V1).
+  - Принимает TCP-подключение (порт 45891), читает HELLO и команды.
+  - Генерирует H.264 (ffmpeg libx264) и шлёт CONFIG/STATUS/VIDEO по протоколу WiFiCam.
+  - Камера "front" -> testsrc2 (движущаяся картинка), "back" -> testsrc (другая картинка).
+  - По команде set_camera перезапускает поток с другой камеры.
+
+Использование:  python sim_phone.py [--name "SimPhone (тест)"] [--id sim-phone]
+"""
+import argparse
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+DISCOVERY_PORT = 45890
+VIDEO_PORT = 45891
+DISCOVER_REQUEST = b"WIFICAM_DISCOVER_V1"
+MSG_HELLO, MSG_CONTROL, MSG_STATUS, MSG_VIDEO, MSG_CONFIG, MSG_ERROR = 0x01, 0x02, 0x03, 0x10, 0x11, 0x7F
+
+
+def log(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+def pack_frame(t, payload):
+    return bytes([t]) + struct.pack("<I", len(payload)) + payload
+
+
+class FrameReader:
+    def __init__(self, sock):
+        self.sock = sock
+        self.buf = bytearray()
+
+    def _read_exact(self, n):
+        while len(self.buf) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                return None
+            self.buf += chunk
+        out = bytes(self.buf[:n])
+        del self.buf[:n]
+        return out
+
+    def read_frame(self):
+        hdr = self._read_exact(5)
+        if hdr is None:
+            return None
+        t = hdr[0]
+        ln = struct.unpack("<I", hdr[1:5])[0]
+        if ln > 1_000_000:
+            return None
+        payload = self._read_exact(ln)
+        if payload is None:
+            return None
+        return t, payload
+
+
+def normalize_nal(nal):
+    i = 0
+    while i < len(nal) and nal[i] == 0:
+        i += 1
+    return b"\x00\x00\x00\x01" + nal[i + 1:]
+
+
+def nal_type(nal):
+    return nal[4] & 0x1F if nal.startswith(b"\x00\x00\x00\x01") else nal[3] & 0x1F
+
+
+class AnnexBParser:
+    """Выделяет NAL-юниты (со стартовыми кодами 00 00 00 01) из потока Annex-B."""
+
+    def __init__(self):
+        self.buf = bytearray()
+
+    def feed(self, data):
+        self.buf += data
+        positions = [m.start() for m in re.finditer(b"\x00\x00\x01", self.buf)]
+        if len(positions) < 2:
+            return []
+        starts = [p - 1 if p > 0 and self.buf[p - 1] == 0 else p for p in positions]
+        nals = []
+        for i in range(len(starts) - 1):
+            nal = normalize_nal(bytes(self.buf[starts[i]:starts[i + 1]]))
+            if len(nal) >= 5:
+                nals.append(nal)
+        del self.buf[:starts[-1]]
+        return nals
+
+
+class StreamWorker(threading.Thread):
+    def __init__(self, conn, camera, width, height, fps, bitrate, ffmpeg):
+        super().__init__(daemon=True)
+        self.conn = conn
+        self.camera = camera
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self.bitrate = bitrate
+        self.ffmpeg = ffmpeg
+        self.stop_evt = threading.Event()
+        self.proc = None
+
+    def stop(self):
+        self.stop_evt.set()
+        p = self.proc
+        if p is not None:
+            try:
+                p.terminate()
+            except Exception:
+                pass
+        self.join(timeout=3)
+        if p is not None:
+            try:
+                p.kill()
+            except Exception:
+                pass
+
+    def run(self):
+        source = "testsrc2" if self.camera == "front" else "testsrc"
+        cmd = [
+            self.ffmpeg, "-hide_banner", "-loglevel", "error", "-re",
+            "-f", "lavfi", "-i", f"{source}=size={self.width}x{self.height}:rate={self.fps}",
+            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+            "-profile:v", "baseline", "-pix_fmt", "yuv420p",
+            "-g", str(self.fps), "-keyint_min", str(self.fps), "-sc_threshold", "0",
+            "-b:v", str(self.bitrate), "-maxrate", str(self.bitrate), "-bufsize", str(self.bitrate),
+            "-x264-params", "aud=1:repeat-headers=1", "-f", "h264", "pipe:1",
+        ]
+        try:
+            self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except Exception as e:
+            log("ffmpeg не запустился:", e)
+            return
+
+        parser = AnnexBParser()
+        sps = pps = None
+        last_config = None
+        streaming_sent = False
+        au = []
+        frame_idx = 0
+        t0 = time.monotonic()
+
+        def flush(au_nals):
+            nonlocal last_config, streaming_sent, frame_idx
+            if not au_nals:
+                return
+            has_idr = any(t == 5 for t, _ in au_nals)
+            data = b"".join(nal for t, nal in au_nals if t in (1, 5, 6))
+            if sps is not None and pps is not None:
+                cfg = sps + pps
+                if cfg != last_config:
+                    last_config = cfg
+                    self.conn.send(MSG_CONFIG, cfg)
+                    log(f"[{self.camera}] CONFIG ({len(cfg)} байт)")
+            if not data:
+                return
+            if has_idr and not streaming_sent:
+                streaming_sent = True
+                self.conn.send_status("streaming", self.camera, self.width, self.height, 0)
+                log(f"[{self.camera}] поток пошёл: {self.width}x{self.height}@{self.fps}")
+            pts = int((time.monotonic() - t0) * 1_000_000)
+            payload = bytes([1 if has_idr else 0]) + struct.pack("<q", pts) + data
+            self.conn.send(MSG_VIDEO, payload)
+            frame_idx += 1
+
+        try:
+            while not self.stop_evt.is_set():
+                chunk = self.proc.stdout.read(32768)
+                if not chunk:
+                    break
+                for nal in parser.feed(chunk):
+                    t = nal_type(nal)
+                    if t == 9:  # AUD — начало нового access unit
+                        if au:
+                            flush(au)
+                        au = [(t, nal)]
+                    else:
+                        if t == 7:
+                            sps = nal
+                        elif t == 8:
+                            pps = nal
+                        au.append((t, nal))
+            if au:
+                flush(au)
+        except Exception as e:
+            if not self.stop_evt.is_set():
+                log("ошибка потока:", e)
+        finally:
+            if self.proc is not None:
+                try:
+                    self.proc.wait(timeout=1)
+                except Exception:
+                    pass
+
+
+class SimConnection:
+    def __init__(self, sock, args):
+        self.sock = sock
+        self.args = args
+        self.send_lock = threading.Lock()
+        self.reader = FrameReader(sock)
+        self.worker = None
+        self.camera = "front"
+        self.width = args.width
+        self.height = args.height
+        self.fps = args.fps
+        self.bitrate = args.bitrate
+        self.closed = False
+
+    def send(self, t, payload):
+        data = pack_frame(t, payload)
+        with self.send_lock:
+            if self.closed:
+                return
+            try:
+                self.sock.sendall(data)
+            except OSError:
+                self.closed = True
+
+    def send_status(self, state, camera, w, h, rotation, error=None):
+        obj = {"state": state, "camera": camera, "width": w, "height": h, "rotation": rotation}
+        if error:
+            obj["error"] = error
+        self.send(MSG_STATUS, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+    def stop_worker(self):
+        w = self.worker
+        self.worker = None
+        if w is not None:
+            w.stop()
+
+    def start_worker(self):
+        self.stop_worker()
+        w = StreamWorker(self, self.camera, self.width, self.height, self.fps, self.bitrate, self.args.ffmpeg)
+        self.worker = w
+        w.start()
+
+    def handle(self):
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        try:
+            fr = self.reader.read_frame()
+            if fr is None or fr[0] != MSG_HELLO:
+                log("ожидался HELLO")
+                return
+            try:
+                hello = {str(k).lower(): v for k, v in json.loads(fr[1].decode("utf-8")).items()}
+            except Exception:
+                return
+
+            self.camera = "back" if hello.get("camera") == "back" else "front"
+            self.width = 1280 if int(hello.get("width", 1920)) == 1280 else 1920
+            self.height = 720 if self.width == 1280 else 1080
+            self.fps = max(15, min(60, int(hello.get("fps", 30))))
+            self.bitrate = int(hello.get("bitrate", 6_000_000))
+            log(f"HELLO: камера={self.camera}, {self.width}x{self.height}@{self.fps}, {self.bitrate // 1000} кбит/с (raw: {fr[1].decode('utf-8', 'replace')})")
+
+            self.send_status("starting", self.camera, 0, 0, 0)
+            self.start_worker()
+
+            while not self.closed:
+                fr = self.reader.read_frame()
+                if fr is None:
+                    break
+                t, payload = fr
+                if t == MSG_CONTROL:
+                    try:
+                        cmd = json.loads(payload.decode("utf-8"))
+                    except Exception:
+                        continue
+                    if cmd.get("cmd") == "set_camera":
+                        cam = "back" if cmd.get("camera") == "back" else "front"
+                        if cam != self.camera:
+                            self.camera = cam
+                            log(f"команда: переключить камеру -> {cam}")
+                            self.send_status("starting", cam, 0, 0, 0)
+                            self.start_worker()
+        except OSError:
+            pass
+        finally:
+            self.closed = True
+            self.stop_worker()
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            log("соединение закрыто")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--name", default="SimPhone (тест)")
+    ap.add_argument("--id", default="sim-phone")
+    ap.add_argument("--width", type=int, default=1920)
+    ap.add_argument("--height", type=int, default=1080)
+    ap.add_argument("--fps", type=int, default=30)
+    ap.add_argument("--bitrate", type=int, default=6_000_000)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    default_ffmpeg = os.path.join(root, "third_party", "ffmpeg", "bin", "ffmpeg.exe")
+    ap.add_argument("--ffmpeg", default=default_ffmpeg if os.path.exists(default_ffmpeg) else "ffmpeg")
+    args = ap.parse_args()
+
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    udp.bind(("0.0.0.0", DISCOVERY_PORT))
+
+    def discovery():
+        while True:
+            try:
+                data, addr = udp.recvfrom(2048)
+            except OSError:
+                break
+            if data.strip(b"\x00") == DISCOVER_REQUEST:
+                offer = {"proto": 1, "type": "offer", "id": args.id, "name": args.name, "port": VIDEO_PORT}
+                try:
+                    udp.sendto(json.dumps(offer, ensure_ascii=False).encode("utf-8"), addr)
+                except OSError:
+                    pass
+
+    threading.Thread(target=discovery, daemon=True).start()
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("0.0.0.0", VIDEO_PORT))
+    srv.listen(4)
+    log(f'Симулятор телефона "{args.name}" запущен. UDP {DISCOVERY_PORT}, TCP {VIDEO_PORT}. Ctrl+C — выход.')
+    try:
+        while True:
+            client, addr = srv.accept()
+            log(f"подключение от {addr[0]}:{addr[1]}")
+            conn = SimConnection(client, args)
+            threading.Thread(target=conn.handle, daemon=True).start()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.close()
+        udp.close()
+
+
+if __name__ == "__main__":
+    main()

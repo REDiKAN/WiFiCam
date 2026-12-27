@@ -1,0 +1,9 @@
+﻿<!doctype html><html><body><pre id="out">pending</pre><script>
+(async () => {
+  const out = document.getElementById('out');
+  try {
+    const devs = await navigator.mediaDevices.enumerateDevices();
+    out.textContent = JSON.stringify(devs.map(d => ({kind: d.kind, label: d.label, id: d.deviceId.slice(0,8), gid: d.groupId.slice(0,8)})), null, 1);
+  } catch (e) { out.textContent = 'ERR ' + e; }
+})();
+</script></body></html>
