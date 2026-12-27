@@ -84,6 +84,48 @@ public sealed class StreamClient : IDisposable
         }
     }
 
+    /// <summary>Тап-фокус/замер экспозиции: x,y — нормированные (0..1) координаты сырого кадра телефона.</summary>
+    public void SendFocusAt(double x, double y)
+    {
+        if (!_running) return;
+        try
+        {
+            SendFrame(MsgControl, JsonSerializer.SerializeToUtf8Bytes(new { cmd = "focus_at", x, y }));
+        }
+        catch (Exception ex)
+        {
+            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+        }
+    }
+
+    /// <summary>Сброс области фокуса/замера на весь кадр (авто-режим).</summary>
+    public void SendResetFocus()
+    {
+        if (!_running) return;
+        try
+        {
+            SendFrame(MsgControl, JsonSerializer.SerializeToUtf8Bytes(new { cmd = "reset_focus" }));
+        }
+        catch (Exception ex)
+        {
+            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+        }
+    }
+
+    /// <summary>Компенсация экспозиции в EV.</summary>
+    public void SendExposure(double ev)
+    {
+        if (!_running) return;
+        try
+        {
+            SendFrame(MsgControl, JsonSerializer.SerializeToUtf8Bytes(new { cmd = "set_exposure", ev }));
+        }
+        catch (Exception ex)
+        {
+            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+        }
+    }
+
     private void SendFrame(byte type, byte[] payload)
     {
         lock (_sendLock)

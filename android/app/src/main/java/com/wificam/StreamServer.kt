@@ -175,6 +175,9 @@ class StreamServer(
         @Volatile
         private var closed = false
         private var encoder: CameraEncoder? = null
+
+        @Volatile
+        private var pipelineGen = 0
         private var selectedCamera = "front"
         private var reqWidth = 1920
         private var reqHeight = 1080
@@ -208,13 +211,29 @@ class StreamServer(
                 if (frame.first == MSG_CONTROL) {
                     try {
                         val cmd = JSONObject(String(frame.second, Charsets.UTF_8))
-                        if (cmd.optString("cmd") == "set_camera") {
-                            val cam = if (cmd.optString("camera") == "back") "back" else "front"
-                            if (cam != selectedCamera) {
-                                selectedCamera = cam
-                                updateState { it.copy(camera = selectedCamera, streaming = false) }
-                                startPipeline()
+                        when (cmd.optString("cmd")) {
+                            "set_camera" -> {
+                                val cam = if (cmd.optString("camera") == "back") "back" else "front"
+                                if (cam != selectedCamera) {
+                                    selectedCamera = cam
+                                    updateState { it.copy(camera = selectedCamera, streaming = false) }
+                                    startPipeline()
+                                }
                             }
+
+                            "focus_at" -> {
+                                val x = cmd.optDouble("x", Double.NaN)
+                                val y = cmd.optDouble("y", Double.NaN)
+                                if (x.isFinite() && y.isFinite()) encoder?.focusAt(x, y)
+                            }
+
+                            "reset_focus" -> encoder?.resetFocus()
+
+                            "set_exposure" -> {
+                                val ev = cmd.optDouble("ev", Double.NaN)
+                                if (ev.isFinite()) encoder?.setExposure(ev)
+                            }
+                            // неизвестные команды игнорируем
                         }
                     } catch (_: Exception) {
                         // некорректная команда
@@ -239,16 +258,18 @@ class StreamServer(
         private fun startPipeline() {
             stopPipeline()
             if (closed) return
+            val gen = ++pipelineGen
 
+            // В starting фокус/экспозиция ещё неизвестны — нейтральные значения.
             sendStatus("starting", selectedCamera, 0, 0, 0)
 
             val enc = CameraEncoder(context, object : CameraEncoder.Callbacks {
                 override fun onConfig(data: ByteArray) {
-                    if (!closed) send(MSG_CONFIG, data)
+                    if (!closed && gen == pipelineGen) send(MSG_CONFIG, data)
                 }
 
                 override fun onFrame(data: ByteArray, ptsUs: Long, keyframe: Boolean) {
-                    if (closed) return
+                    if (closed || gen != pipelineGen) return
                     val payload = ByteArray(9 + data.size)
                     payload[0] = if (keyframe) 1 else 0
                     var v = ptsUs
@@ -260,9 +281,11 @@ class StreamServer(
                     send(MSG_VIDEO, payload)
                 }
 
-                override fun onStarted(camera: String, width: Int, height: Int, rotation: Int) {
-                    if (closed) return
-                    sendStatus("streaming", camera, width, height, rotation)
+                override fun onStarted(
+                    camera: String, width: Int, height: Int, rotation: Int, controls: CameraControls
+                ) {
+                    if (closed || gen != pipelineGen) return
+                    sendStatus("streaming", camera, width, height, rotation, controls = controls)
                     updateState {
                         it.copy(
                             camera = camera,
@@ -274,8 +297,15 @@ class StreamServer(
                     }
                 }
 
+                override fun onControlsChanged(
+                    camera: String, width: Int, height: Int, rotation: Int, controls: CameraControls
+                ) {
+                    if (closed || gen != pipelineGen) return
+                    sendStatus("streaming", camera, width, height, rotation, controls = controls)
+                }
+
                 override fun onError(message: String) {
-                    if (closed) return
+                    if (closed || gen != pipelineGen) return
                     sendStatus("error", selectedCamera, 0, 0, 0, message)
                     updateState { it.copy(streaming = false, message = message) }
                 }
@@ -286,6 +316,7 @@ class StreamServer(
         }
 
         private fun stopPipeline() {
+            pipelineGen++
             val enc = encoder
             encoder = null
             if (enc != null) {
@@ -315,7 +346,13 @@ class StreamServer(
         }
 
         private fun sendStatus(
-            state: String, camera: String, width: Int, height: Int, rotation: Int, error: String? = null
+            state: String,
+            camera: String,
+            width: Int,
+            height: Int,
+            rotation: Int,
+            error: String? = null,
+            controls: CameraControls = CameraControls()
         ) {
             val json = JSONObject()
                 .put("state", state)
@@ -323,6 +360,11 @@ class StreamServer(
                 .put("width", width)
                 .put("height", height)
                 .put("rotation", rotation)
+                .put("focusSupported", controls.focusSupported)
+                .put("exposure", controls.exposure)
+                .put("exposureMin", controls.exposureMin)
+                .put("exposureMax", controls.exposureMax)
+                .put("exposureStep", controls.exposureStep)
             if (error != null) json.put("error", error)
             send(MSG_STATUS, json.toString().toByteArray(Charsets.UTF_8))
         }

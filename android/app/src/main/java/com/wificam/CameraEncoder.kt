@@ -1,13 +1,17 @@
 package com.wificam
 
 import android.content.Context
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.MeteringRectangle
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -21,6 +25,17 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+/** Возможности и текущее состояние фокуса/экспозиции камеры (передаётся в STATUS). */
+data class CameraControls(
+    val focusSupported: Boolean = false,
+    val exposure: Double = 0.0,
+    val exposureMin: Double = 0.0,
+    val exposureMax: Double = 0.0,
+    val exposureStep: Double = 0.0
+)
 
 /**
  * Захват камеры (Camera2) → Surface кодека → MediaCodec H.264 (Annex-B).
@@ -31,7 +46,8 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
     interface Callbacks {
         fun onConfig(data: ByteArray) // SPS+PPS, Annex-B
         fun onFrame(data: ByteArray, ptsUs: Long, keyframe: Boolean)
-        fun onStarted(camera: String, width: Int, height: Int, rotation: Int)
+        fun onStarted(camera: String, width: Int, height: Int, rotation: Int, controls: CameraControls)
+        fun onControlsChanged(camera: String, width: Int, height: Int, rotation: Int, controls: CameraControls)
         fun onError(message: String)
     }
 
@@ -47,6 +63,23 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
     private var surface: Surface? = null
     private var outputThread: Thread? = null
 
+    // Фокус/экспозиция (только handler-поток).
+    private var repeatingBuilder: CaptureRequest.Builder? = null
+    private var activeArray: Rect? = null
+    private var currentCamera = ""
+    private var currentWidth = 0
+    private var currentHeight = 0
+    private var currentRotation = 0
+    private var focusSupported = false
+    private var repeatAfMode: Int? = null
+    private var triggerAfMode: Int? = null
+    private var exposureSupported = false
+    private var exposureStepEv = 0.0
+    private var exposureMinSteps = 0
+    private var exposureMaxSteps = 0
+    private var focusTriggerToken = 0
+    private var controls = CameraControls()
+
     @Volatile
     private var outputRunning = false
 
@@ -54,6 +87,35 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
         camera: String, reqWidth: Int, reqHeight: Int, fps: Int, bitrate: Int, displayRotationDegrees: Int
     ) {
         handler.post { startInternal(camera, reqWidth, reqHeight, fps, bitrate, displayRotationDegrees) }
+    }
+
+    /** Тап-фокус/замер экспозиции: x,y — нормированные (0..1) координаты сырого кадра. */
+    fun focusAt(x: Double, y: Double) {
+        handler.post {
+            try {
+                focusAtInternal(x, y)
+            } catch (_: Exception) {
+                // не роняем поток камеры из-за ошибок фокуса
+            }
+        }
+    }
+
+    /** Сброс области фокуса/замера на весь кадр (авто-режим). */
+    fun resetFocus() {
+        handler.post {
+            try {
+                resetFocusInternal()
+            } catch (_: Exception) {}
+        }
+    }
+
+    /** Компенсация экспозиции в EV. */
+    fun setExposure(ev: Double) {
+        handler.post {
+            try {
+                setExposureInternal(ev)
+            } catch (_: Exception) {}
+        }
     }
 
     /** Останавливает камеру и кодировщик и ждёт завершения (до 2,5 с). */
@@ -78,7 +140,24 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
 
     private fun stopInternal() {
         generation++
+        focusTriggerToken++
         outputRunning = false
+
+        // Сбрасываем фокус/экспозицию к значениям по умолчанию (смена камеры/перезапуск пайплайна).
+        repeatingBuilder = null
+        activeArray = null
+        currentCamera = ""
+        currentWidth = 0
+        currentHeight = 0
+        currentRotation = 0
+        focusSupported = false
+        repeatAfMode = null
+        triggerAfMode = null
+        exposureSupported = false
+        exposureStepEv = 0.0
+        exposureMinSteps = 0
+        exposureMaxSteps = 0
+        controls = CameraControls()
 
         try { session?.close() } catch (_: Exception) {}
         session = null
@@ -175,6 +254,64 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
             val hasOis = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
                 ?.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
 
+            // --- Возможности фокуса и экспозиции ---
+            activeArray = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            val afList = afModes?.toList() ?: emptyList()
+            // AF поддерживается, если доступен хоть какой-то режим кроме OFF.
+            focusSupported = afList.any { it != CameraMetadata.CONTROL_AF_MODE_OFF }
+            // Основной режим repeating-запроса — CONTINUOUS_VIDEO (с запасными вариантами).
+            repeatAfMode = when {
+                afList.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO) ->
+                    CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                afList.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE) ->
+                    CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                afList.contains(CameraMetadata.CONTROL_AF_MODE_AUTO) ->
+                    CameraMetadata.CONTROL_AF_MODE_AUTO
+                afList.contains(CameraMetadata.CONTROL_AF_MODE_MACRO) ->
+                    CameraMetadata.CONTROL_AF_MODE_MACRO
+                afList.contains(CameraMetadata.CONTROL_AF_MODE_EDOF) ->
+                    CameraMetadata.CONTROL_AF_MODE_EDOF
+                else -> null
+            }
+            // Режим для одноразового триггера фокуса — AUTO, если поддерживается.
+            triggerAfMode = when {
+                afList.contains(CameraMetadata.CONTROL_AF_MODE_AUTO) -> CameraMetadata.CONTROL_AF_MODE_AUTO
+                afList.contains(CameraMetadata.CONTROL_AF_MODE_MACRO) -> CameraMetadata.CONTROL_AF_MODE_MACRO
+                else -> null
+            }
+
+            val aeRange = ch.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+            val aeStep = try {
+                ch.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toDouble()
+            } catch (_: Exception) {
+                null
+            }
+            if (aeRange != null && aeStep != null && aeStep > 0.0 &&
+                (aeRange.lower != 0 || aeRange.upper != 0)
+            ) {
+                exposureSupported = true
+                exposureMinSteps = aeRange.lower
+                exposureMaxSteps = aeRange.upper
+                exposureStepEv = aeStep
+            } else {
+                exposureSupported = false
+                exposureMinSteps = 0
+                exposureMaxSteps = 0
+                exposureStepEv = 0.0
+            }
+
+            currentCamera = actualCamera
+            currentWidth = w
+            currentHeight = h
+            currentRotation = rotation
+            controls = CameraControls(
+                focusSupported = focusSupported,
+                exposure = 0.0,
+                exposureMin = if (exposureSupported) roundEv(exposureMinSteps * exposureStepEv) else 0.0,
+                exposureMax = if (exposureSupported) roundEv(exposureMaxSteps * exposureStepEv) else 0.0,
+                exposureStep = if (exposureSupported) roundEv(exposureStepEv) else 0.0
+            )
+
             manager.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(cam: CameraDevice) {
                     if (gen != generation) {
@@ -188,9 +325,7 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
                         req.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
                         req.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
                         req.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
-                        if (afModes != null && afModes.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)) {
-                            req.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
-                        }
+                        repeatAfMode?.let { req.set(CaptureRequest.CONTROL_AF_MODE, it) }
                         req.set(
                             CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                             CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF
@@ -202,6 +337,7 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
                             )
                         }
                         if (fpsRange != null) req.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
+                        repeatingBuilder = req
                         val request = req.build()
 
                         @Suppress("DEPRECATION")
@@ -221,7 +357,7 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
                                     }
                                     outputThread = t
                                     sess.setRepeatingRequest(request, null, handler)
-                                    callbacks.onStarted(actualCamera, w, h, rotation)
+                                    callbacks.onStarted(actualCamera, w, h, rotation, controls)
                                 } catch (e: Exception) {
                                     callbacks.onError("Не удалось запустить кодировщик: ${e.message}")
                                 }
@@ -249,6 +385,165 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
         } catch (e: Exception) {
             callbacks.onError("Ошибка запуска камеры: ${e.message}")
         }
+    }
+
+    // ------------------------------------------------------- фокус и экспозиция
+
+    private fun roundEv(v: Double): Double = Math.round(v * 1000.0) / 1000.0
+
+    private fun notifyControlsChanged() {
+        try {
+            callbacks.onControlsChanged(currentCamera, currentWidth, currentHeight, currentRotation, controls)
+        } catch (_: Exception) {}
+    }
+
+    /** Видимая область кадра в координатах активного массива сенсора. */
+    private fun visibleCropRect(active: Rect): Rect {
+        val crop = try {
+            repeatingBuilder?.get(CaptureRequest.SCALER_CROP_REGION)
+        } catch (_: Exception) {
+            null
+        }
+        if (crop != null && crop.width() > 0 && crop.height() > 0) return crop
+
+        // SCALER_CROP_REGION не задан — считаем, что кадр 16:9 получен центральным кропом активного массива.
+        val aw = active.width()
+        val ah = active.height()
+        if (aw <= 0 || ah <= 0) return active
+        val targetRatio = 16.0 / 9.0
+        return if (aw.toDouble() / ah.toDouble() > targetRatio) {
+            val cw = (ah * targetRatio).roundToInt().coerceIn(1, aw)
+            val left = active.left + (aw - cw) / 2
+            Rect(left, active.top, left + cw, active.bottom)
+        } else {
+            val ch = (aw / targetRatio).roundToInt().coerceIn(1, ah)
+            val top = active.top + (ah - ch) / 2
+            Rect(active.left, top, active.right, top + ch)
+        }
+    }
+
+    /** Тап-фокус и замер экспозиции в нормированной точке сырого кадра (0..1). */
+    private fun focusAtInternal(x: Double, y: Double) {
+        if (!x.isFinite() || !y.isFinite()) return
+        val builder = repeatingBuilder ?: return
+        val sess = session ?: return
+        val active = activeArray ?: return
+        if (active.width() <= 0 || active.height() <= 0) return
+
+        val crop = visibleCropRect(active)
+        val nx = x.coerceIn(0.0, 1.0)
+        val ny = y.coerceIn(0.0, 1.0)
+        val px = crop.left + nx * crop.width()
+        val py = crop.top + ny * crop.height()
+
+        // Область замера — 10% видимой области, не выходя за пределы активного массива.
+        val mw = (crop.width() * 0.10).roundToInt().coerceIn(1, active.width())
+        val mh = (crop.height() * 0.10).roundToInt().coerceIn(1, active.height())
+        val left = (px - mw / 2.0).roundToInt().coerceIn(active.left, active.right - mw)
+        val top = (py - mh / 2.0).roundToInt().coerceIn(active.top, active.bottom - mh)
+        val rect = MeteringRectangle(Rect(left, top, left + mw, top + mh), 1000)
+
+        builder.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(rect))
+        val repeatMode = repeatAfMode
+        if (!focusSupported || repeatMode == null) {
+            // AF не поддерживается — обновляем только зону замера экспозиции.
+            sess.setRepeatingRequest(builder.build(), null, handler)
+            notifyControlsChanged()
+            return
+        }
+
+        builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(rect))
+        builder.set(CaptureRequest.CONTROL_AF_MODE, repeatMode)
+        builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
+        // Сначала обновляем repeating-запрос (CONTINUOUS_VIDEO + новые регионы).
+        sess.setRepeatingRequest(builder.build(), null, handler)
+
+        val triggerMode = triggerAfMode
+        if (triggerMode != null) {
+            // Одноразовый триггер автофокуса с AF_MODE_AUTO (если поддерживается).
+            builder.set(CaptureRequest.CONTROL_AF_MODE, triggerMode)
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+            val triggerRequest = builder.build()
+            // Возвращаем builder в состояние repeating-запроса.
+            builder.set(CaptureRequest.CONTROL_AF_MODE, repeatMode)
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
+
+            val gen = generation
+            val token = ++focusTriggerToken
+            sess.capture(triggerRequest, object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(
+                    s: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult
+                ) {
+                    finishFocusTrigger(gen, token)
+                }
+
+                override fun onCaptureFailed(
+                    s: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure
+                ) {
+                    finishFocusTrigger(gen, token)
+                }
+            }, handler)
+            // Страховка: если колбэк не придёт, через 1,5 с вернём continuous-режим.
+            handler.postDelayed({ finishFocusTrigger(gen, token) }, FOCUS_TRIGGER_TIMEOUT_MS)
+        }
+
+        notifyControlsChanged()
+    }
+
+    /** Завершение одноразового триггера AF: отмена и возврат repeating в CONTINUOUS_VIDEO. */
+    private fun finishFocusTrigger(gen: Int, token: Int) {
+        if (gen != generation || token != focusTriggerToken) return
+        focusTriggerToken = token + 1 // выполняем ровно один раз (колбэк или таймаут)
+        try {
+            val builder = repeatingBuilder ?: return
+            val sess = session ?: return
+            val repeatMode = repeatAfMode ?: return
+            builder.set(CaptureRequest.CONTROL_AF_MODE, repeatMode)
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL)
+            sess.capture(builder.build(), null, handler)
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
+            sess.setRepeatingRequest(builder.build(), null, handler)
+        } catch (_: Exception) {}
+    }
+
+    /** Сброс области фокуса/замера на весь активный массив (авто-режим). */
+    private fun resetFocusInternal() {
+        val builder = repeatingBuilder ?: return
+        val sess = session ?: return
+        val active = activeArray ?: return
+        if (active.width() <= 0 || active.height() <= 0) return
+
+        focusTriggerToken++
+        val full = arrayOf(MeteringRectangle(Rect(active), 1000))
+        builder.set(CaptureRequest.CONTROL_AE_REGIONS, full)
+        val repeatMode = repeatAfMode
+        if (focusSupported && repeatMode != null) {
+            builder.set(CaptureRequest.CONTROL_AF_REGIONS, full)
+            builder.set(CaptureRequest.CONTROL_AF_MODE, repeatMode)
+            // Отменяем возможный незавершённый тап-фокус.
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL)
+            sess.capture(builder.build(), null, handler)
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
+        }
+        sess.setRepeatingRequest(builder.build(), null, handler)
+        notifyControlsChanged()
+    }
+
+    /** Компенсация экспозиции: перевод EV в шаги, clamp и запись в repeating-запрос. */
+    private fun setExposureInternal(ev: Double) {
+        if (!ev.isFinite()) return
+        if (!exposureSupported || exposureStepEv <= 0.0) return
+        val builder = repeatingBuilder ?: return
+        val sess = session ?: return
+
+        val steps = (ev / exposureStepEv).roundToLong()
+            .coerceIn(exposureMinSteps.toLong(), exposureMaxSteps.toLong())
+            .toInt()
+        builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, steps)
+        sess.setRepeatingRequest(builder.build(), null, handler)
+
+        controls = controls.copy(exposure = roundEv(steps * exposureStepEv))
+        notifyControlsChanged()
     }
 
     /** Создаёт H.264-кодировщик с входным Surface; при отказе из-за KEY_LOW_LATENCY пробует без него. */
@@ -369,5 +664,9 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
         ranges.firstOrNull { it.lower == target && it.upper == target }?.let { return it }
         ranges.filter { it.upper == target }.maxByOrNull { it.lower }?.let { return it }
         return ranges.minByOrNull { abs(it.upper - target) }
+    }
+
+    private companion object {
+        const val FOCUS_TRIGGER_TIMEOUT_MS = 1500L
     }
 }

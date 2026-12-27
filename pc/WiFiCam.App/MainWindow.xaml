@@ -156,8 +156,10 @@
         </Grid.ColumnDefinitions>
 
         <!-- Превью -->
-        <Border Grid.Column="0" Background="#04060A" BorderBrush="{StaticResource CardBorder}"
-                BorderThickness="1" CornerRadius="12" ClipToBounds="True">
+        <Border x:Name="PreviewBorder" Grid.Column="0" Background="#04060A" BorderBrush="{StaticResource CardBorder}"
+                BorderThickness="1" CornerRadius="12" ClipToBounds="True"
+                ToolTip="Клик — фокус, двойной клик — сброс"
+                MouseLeftButtonDown="PreviewBorder_MouseLeftButtonDown">
             <Grid>
                 <Image x:Name="PreviewImage" Stretch="Uniform"
                        RenderOptions.BitmapScalingMode="HighQuality"/>
@@ -229,6 +231,33 @@
                         <ToggleButton x:Name="BtnMirror" Content="Зеркало (горизонтальное отражение)"
                                       Style="{StaticResource PillToggle}" Margin="0,8,0,0"
                                       Click="BtnMirror_Click"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="ФОКУС И ЭКСПОЗИЦИЯ" Style="{StaticResource SectionTitle}"/>
+                        <TextBlock Text="Экспозиция (EV)" Foreground="#B9C3D3" FontSize="12" Margin="0,0,0,2"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Slider x:Name="ExposureSlider" Grid.Column="0"
+                                    Minimum="-2" Maximum="2" Value="0"
+                                    SmallChange="0.1" LargeChange="0.5" TickFrequency="0.1"
+                                    IsSnapToTickEnabled="True" IsMoveToPointEnabled="True"
+                                    IsEnabled="False" VerticalAlignment="Center" Margin="0,2,8,2"
+                                    ValueChanged="ExposureSlider_ValueChanged"/>
+                            <TextBlock x:Name="ExposureValueText" Grid.Column="1" Text="не поддерживается"
+                                       Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                                       MinWidth="100" TextAlignment="Right" VerticalAlignment="Center"/>
+                        </Grid>
+                        <Button x:Name="ResetFocusBtn" Content="Сброс фокуса" Style="{StaticResource PrimaryButton}"
+                                Padding="12,8" FontSize="12.5" Margin="0,8,0,0" IsEnabled="False"
+                                Click="ResetFocusBtn_Click"/>
+                        <TextBlock Text="Клик по превью — фокус, двойной клик — сброс"
+                                   Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,8,0,0"/>
                     </StackPanel>
                 </Border>
 

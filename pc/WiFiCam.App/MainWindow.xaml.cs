@@ -237,6 +237,7 @@ public partial class MainWindow : Window
         _connected = false;
         _streaming = false;
         _lastError = null;
+        ResetFocusExposure();
         _lastAttemptUtc = DateTime.UtcNow;
         _targetId = phone.Id;
         _targetName = phone.Name;
@@ -288,6 +289,7 @@ public partial class MainWindow : Window
             _client = null;
             _connected = false;
             _streaming = false;
+            ResetFocusExposure();
             client.Stop();
             _pipeline.Clear();
             _lastRenderedFrameId = -1;
@@ -335,6 +337,7 @@ public partial class MainWindow : Window
             _streaming = false;
         }
 
+        ApplyFocusExposureStatus(st);
         RefreshStatus();
     }
 
@@ -354,6 +357,7 @@ public partial class MainWindow : Window
         bool wasConnected = _connected;
         _connected = false;
         _streaming = false;
+        ResetFocusExposure();
         _lastAttemptUtc = DateTime.UtcNow;
         if (wasConnected || _lastError == null) _lastError = reason;
 
@@ -383,6 +387,7 @@ public partial class MainWindow : Window
         _connected = false;
         _streaming = false;
         _lastError = null;
+        ResetFocusExposure();
         _lastAttemptUtc = DateTime.MinValue;
         _pipeline.Clear();
         _lastRenderedFrameId = -1;
@@ -466,6 +471,7 @@ public partial class MainWindow : Window
         bool canClick = _wantConnected || PhonesList.SelectedItem is PhoneDevice;
         if (ConnectBtn.IsEnabled != canClick) ConnectBtn.IsEnabled = canClick;
         if (PhonesList.IsEnabled == _wantConnected) PhonesList.IsEnabled = !_wantConnected;
+        UpdateFocusExposureButtons();
     }
 
     private void UpdateCameraButtons()
@@ -524,6 +530,7 @@ public partial class MainWindow : Window
             _connected = false;
             _streaming = false;
             _lastError = null;
+            ResetFocusExposure();
             _pipeline.Clear();
             _lastRenderedFrameId = -1;
             Housekeeping();
@@ -558,6 +565,7 @@ public partial class MainWindow : Window
 
         _selectedCamera = camera;
         _activeCamera = camera;
+        ResetFocusExposure();
         _pipeline.Mirror = _settings.MirrorFor(camera);
         BtnMirror.IsChecked = _pipeline.Mirror;
         UpdateCameraButtons();
