@@ -216,6 +216,15 @@ class SimConnection:
         self.fps = args.fps
         self.bitrate = args.bitrate
         self.closed = False
+        # Эмуляция возможностей камеры (зум, фонарик, фокус/экспозиция)
+        self.zoom_cur = 1.0
+        self.zoom_min = 0.5
+        self.zoom_max = 8.0
+        self.torch = False
+        self.exposure = 0.0
+        self.exposure_min = -2.0
+        self.exposure_max = 2.0
+        self.exposure_step = 0.1
 
     def send(self, t, payload):
         data = pack_frame(t, payload)
@@ -228,10 +237,24 @@ class SimConnection:
                 self.closed = True
 
     def send_status(self, state, camera, w, h, rotation, error=None):
-        obj = {"state": state, "camera": camera, "width": w, "height": h, "rotation": rotation}
+        streaming = state == "streaming"
+        obj = {
+            "state": state, "camera": camera, "width": w, "height": h, "rotation": rotation,
+            "zoom": round(self.zoom_cur, 2), "zoomMin": self.zoom_min, "zoomMax": self.zoom_max,
+            "torchAvailable": bool(streaming and camera == "back"),
+            "torch": bool(streaming and camera == "back" and self.torch),
+            "focusSupported": streaming,
+            "exposure": round(self.exposure, 3) if streaming else 0.0,
+            "exposureMin": self.exposure_min if streaming else 0.0,
+            "exposureMax": self.exposure_max if streaming else 0.0,
+            "exposureStep": self.exposure_step if streaming else 0.0,
+        }
         if error:
             obj["error"] = error
         self.send(MSG_STATUS, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+    def send_streaming(self):
+        self.send_status("streaming", self.camera, self.width, self.height, 0)
 
     def stop_worker(self):
         w = self.worker
@@ -277,13 +300,45 @@ class SimConnection:
                         cmd = json.loads(payload.decode("utf-8"))
                     except Exception:
                         continue
-                    if cmd.get("cmd") == "set_camera":
+                    name = cmd.get("cmd")
+                    if name == "set_camera":
                         cam = "back" if cmd.get("camera") == "back" else "front"
                         if cam != self.camera:
                             self.camera = cam
+                            self.zoom_cur = 1.0
+                            self.torch = False
+                            self.exposure = 0.0
                             log(f"команда: переключить камеру -> {cam}")
                             self.send_status("starting", cam, 0, 0, 0)
                             self.start_worker()
+                    elif name == "set_zoom":
+                        try:
+                            z = float(cmd.get("zoom", self.zoom_cur))
+                        except Exception:
+                            continue
+                        self.zoom_cur = max(self.zoom_min, min(self.zoom_max, z))
+                        log(f"команда: зум -> {self.zoom_cur:.2f}x")
+                        self.send_streaming()
+                    elif name == "set_torch":
+                        if self.camera == "back":
+                            self.torch = bool(cmd.get("enabled", False))
+                            log(f"команда: фонарик -> {'вкл' if self.torch else 'выкл'}")
+                            self.send_streaming()
+                    elif name == "focus_at":
+                        log(f"команда: фокус в точку ({cmd.get('x')}, {cmd.get('y')})")
+                        self.send_streaming()
+                    elif name == "reset_focus":
+                        log("команда: сброс фокуса")
+                        self.send_streaming()
+                    elif name == "set_exposure":
+                        try:
+                            ev = float(cmd.get("ev", 0.0))
+                        except Exception:
+                            continue
+                        ev = max(self.exposure_min, min(self.exposure_max, ev))
+                        self.exposure = round(round(ev / self.exposure_step) * self.exposure_step, 3)
+                        log(f"команда: экспозиция -> {self.exposure:+.1f} EV")
+                        self.send_streaming()
         except OSError:
             pass
         finally:

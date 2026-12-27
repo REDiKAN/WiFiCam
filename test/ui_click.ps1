@@ -1,4 +1,5 @@
 ﻿# Real mouse click on a WiFiCam control identified by AutomationId (x:Name in XAML).
+# If the control is outside the visible part of a ScrollViewer, scrolls it into view first.
 param([Parameter(Mandatory = $true)][string]$Id)
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -40,13 +41,33 @@ for ($i = 0; $i -lt 12; $i++) {
     [NativeClick]::AttachThreadInput($cur, $fgThread, $false) | Out-Null
     Start-Sleep -Milliseconds 200
 }
-if (-not $ok) { "could not bring window to foreground (fg=$([NativeClick]::GetForegroundWindow()) want=$h)"; exit 3 }
+if (-not $ok) { "could not bring window to foreground"; exit 3 }
 
 Start-Sleep -Milliseconds 200
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($h)
 $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
 $el = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
 if (-not $el) { "element not found: $Id"; exit 2 }
+
+# Прокрутка ScrollViewer, пока элемент не окажется в видимой области окна.
+$scroll = $null
+try {
+    $sc = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
+        (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::IsScrollPatternAvailableProperty, $true)))
+    if ($sc) { $scroll = $sc.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern) }
+} catch { }
+$wr = $root.Current.BoundingRectangle
+for ($i = 0; $i -lt 25; $i++) {
+    $r = $el.Current.BoundingRectangle
+    if ($r.Width -le 0 -or $r.Height -le 0) { break }
+    $cy = $r.Y + $r.Height / 2
+    if ($cy -ge ($wr.Y + 45) -and $cy -le ($wr.Y + $wr.Height - 25)) { break }
+    if (-not $scroll -or -not $scroll.Current.VerticallyScrollable) { break }
+    $amount = if ($cy -gt $wr.Y) { [System.Windows.Automation.ScrollAmount]::LargeIncrement } else { [System.Windows.Automation.ScrollAmount]::LargeDecrement }
+    $scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount, $amount)
+    Start-Sleep -Milliseconds 150
+}
+
 $r = $el.Current.BoundingRectangle
 $x = [int]($r.X + $r.Width / 2)
 $y = [int]($r.Y + $r.Height / 2)
