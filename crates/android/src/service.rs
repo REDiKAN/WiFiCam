@@ -12,6 +12,7 @@ use jni::EnvUnowned;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use wificam_core::lang::Lang;
+use wificam_core::pairing::Prompt;
 use wificam_core::proto::Power;
 
 static SERVER: Mutex<Option<Server>> = Mutex::new(None);
@@ -148,6 +149,11 @@ pub fn want_projection(wanted: bool) {
     ask_projection();
 }
 
+/// Видно ли окно, а значит, и код на нём.
+pub fn visible() -> bool {
+    lock(&PROJECTION).visible
+}
+
 /// Окно показано или скрыто.
 pub fn set_visible(visible: bool) {
     lock(&PROJECTION).visible = visible;
@@ -195,6 +201,19 @@ pub fn disconnect_pc() {
     }
 }
 
+/// Ответ пользователя на вопрос о новом компьютере.
+pub fn answer(allow: bool) {
+    if let Some(s) = &*lock(&SERVER) {
+        s.answer(allow);
+    }
+}
+
+pub fn forget_computers() {
+    if let Some(s) = &*lock(&SERVER) {
+        s.forget_computers();
+    }
+}
+
 pub fn state() -> UiState {
     lock(&STATE).clone().unwrap_or_default()
 }
@@ -214,6 +233,10 @@ pub fn set_state(s: UiState) {
 
 fn notification_text(s: &UiState) -> String {
     let l = *lock(&LANG);
+    if let Some(Prompt::Code { pc, .. } | Prompt::Allow { pc }) = &s.prompt {
+        let text = l.pick("хочет подключиться. Откройте WiFiCam", "wants to connect. Open WiFiCam");
+        return format!("{pc} {text}");
+    }
     match (&s.pc, &s.error) {
         (None, _) => l.pick("Ожидание подключения компьютера", "Waiting for the computer").into(),
         (Some(_), Some(e)) => e.clone(),

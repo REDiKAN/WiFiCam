@@ -1,18 +1,23 @@
 //! Состояние подключения и управления камерой, без привязки к интерфейсу.
 
-use crate::client::{Client, Event, EventSink};
+use crate::client::{Client, Event, EventSink, Pairing};
 use crate::decoder;
 use crate::discovery::{parse_address, Discovery, Phone};
 use crate::pipeline::Pipeline;
+use crate::recorder;
 use crate::saver::Saver;
-use crate::settings::{Resolution, SaverAction, Settings};
+use crate::settings::{self, Resolution, SaverAction, Settings};
 use crate::stats::{Adaptive, Stats};
+use crate::usb::{self, Usb};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wificam_core::geometry::displayed_to_raw;
 use wificam_core::lang::Lang;
-use wificam_core::proto::{Audio, CameraSide, Codec, Control, Hello, Power, Status, STATE_DISCONNECTED};
+use wificam_core::pairing::{self, Keys};
+use wificam_core::proto::{
+    Audio, CameraSide, Codec, Control, Hello, Power, Status, WhiteBalance, STATE_DISCONNECTED,
+};
 
 const RETRY_DELAY: Duration = Duration::from_millis(1200);
 const ZOOM_SEND_DELAY: Duration = Duration::from_millis(300);
@@ -128,6 +133,16 @@ pub enum CodecSupport {
     NotOnPhone,
 }
 
+/// Настройки съёмки, которые есть не у всякой камеры: `None` — нет.
+#[derive(Debug, Default, PartialEq)]
+pub struct Look {
+    pub white_balance: WhiteBalance,
+    pub white_balances: Vec<WhiteBalance>,
+    pub exposure_lock: Option<bool>,
+    pub focus_lock: Option<bool>,
+    pub stabilization: Option<bool>,
+}
+
 /// Параметры потока, запрошенные у телефона.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Request {
@@ -180,12 +195,17 @@ pub struct Session {
     pub zoom: Zoom,
     pub exposure: Exposure,
     pub torch: Torch,
+    pub look: Look,
+    /// Ход сопряжения; `None` — телефон ничего не просит.
+    pub pairing: Option<Pairing>,
+    keys: Arc<Keys>,
     /// `false` в тестах, чтобы не трогать настройки пользователя.
     pub persist: bool,
     hello_camera: CameraSide,
     client: Option<Client>,
     last_attempt: Option<Instant>,
     discovery: Discovery,
+    usb: Usb,
     events: EventSink,
     rx: Receiver<(u64, Event)>,
 }
@@ -208,6 +228,12 @@ impl Session {
                 .map(|id| (id, settings.last_phone_name.clone().unwrap_or_default())),
         };
         let pipeline = Arc::new(Pipeline::default());
+        // тесты не должны трогать ключи пользователя
+        // тесты не трогают ключи пользователя, кроме live-тестов с настоящим телефоном
+        let in_memory = cfg!(test) && std::env::var_os("WIFICAM_PHONE").is_none();
+        let keys = Keys::load(if in_memory { None } else { settings::pairing_file() });
+        let usb = Usb::start();
+        usb.set_enabled(settings.usb);
         pipeline.set_mirror(settings.mirror_for(camera));
         pipeline.set_overlay(&settings.overlay);
         pipeline.audio.set_muted(settings.mic_muted || !settings.audio_enabled);
@@ -240,6 +266,10 @@ impl Session {
             zoom: Zoom::default(),
             exposure: Exposure::default(),
             torch: Torch::default(),
+            look: Look::default(),
+            pairing: None,
+            keys: Arc::new(keys),
+            usb,
             persist: true,
             hello_camera: camera,
             client: None,
@@ -264,6 +294,7 @@ impl Session {
         }
 
         self.phones = self.discovery.phones();
+        self.phones.extend(self.usb.phones());
         if !self.want_connected && self.target.is_none() {
             self.target = self.phones.first().map(|p| (p.id.clone(), p.name.clone()));
         }
@@ -365,6 +396,9 @@ impl Session {
             camera: self.camera,
             codec: self.request.codec,
             phone_disconnect: true,
+            pairing: pairing::VERSION,
+            pc_id: self.keys.own_id(),
+            pc_name: computer_name(),
             ..Hello::default()
         };
         crate::log!("connecting to {} ({}) {width}x{height} {:?}", phone.name, phone.addr, self.camera);
@@ -373,6 +407,7 @@ impl Session {
             session,
             phone,
             hello,
+            self.keys.clone(),
             self.pipeline.clone(),
             self.events.clone(),
             self.lang,
@@ -393,6 +428,7 @@ impl Session {
         self.audio = Audio::default();
         self.stats = Stats::default();
         self.last_status = Status::default();
+        self.pairing = None;
         self.reset_controls();
         self.pipeline.reset();
     }
@@ -409,6 +445,7 @@ impl Session {
         self.zoom = Zoom::default();
         self.exposure = Exposure::default();
         self.torch = Torch::default();
+        self.look = Look::default();
     }
 
     fn on_event(&mut self, event: Event) {
@@ -428,6 +465,19 @@ impl Session {
                 self.send_audio();
             }
             Event::Status(st) => self.on_status(*st),
+            Event::Pairing(p) => {
+                crate::log!("pairing: {p:?}");
+                self.pairing = Some(p).filter(|p| *p != Pairing::Done);
+                if p == Pairing::Refused {
+                    // повторять попытки самим нельзя: телефон каждый раз спрашивал бы пользователя
+                    self.stop();
+                    let text = self.lang.pick(
+                        "Телефон не разрешил подключение. Если код вводили неверно, подождите полминуты.",
+                        "The phone did not allow the connection. After wrong codes, wait half a minute.",
+                    );
+                    self.last_error = Some(text.into());
+                }
+            }
             Event::Error(e) => {
                 crate::log!("error: {e}");
                 self.last_error = Some(e);
@@ -485,6 +535,14 @@ impl Session {
         self.torch.on = self.torch.available && st.torch.unwrap_or(false);
         self.exposure.apply(&st);
         self.zoom.apply(&st);
+        self.pairing = None;
+        self.look = Look {
+            white_balance: st.white_balance.unwrap_or_default(),
+            white_balances: st.white_balances.clone().unwrap_or_default(),
+            exposure_lock: st.exposure_lock,
+            focus_lock: st.focus_lock,
+            stabilization: st.stabilization,
+        };
         self.audio = st.audio;
         if st.power != Power::default() {
             self.power = Some((Instant::now(), st.power));
@@ -583,6 +641,72 @@ impl Session {
     }
 
     // ------------------------------------------------------------ действия
+
+    /// Код с экрана телефона.
+    pub fn enter_code(&mut self, code: &str) {
+        if self.client.as_ref().is_some_and(|c| c.enter_code(code)) {
+            self.pairing = Some(Pairing::Checking);
+        }
+    }
+
+    pub fn set_usb(&mut self, on: bool) {
+        self.usb.set_enabled(on);
+        self.update_settings(|s| s.usb = on);
+    }
+
+    pub fn usb_state(&self) -> usb::State {
+        self.usb.state()
+    }
+
+    pub fn toggle_recording(&mut self) {
+        let r = &self.pipeline.recorder;
+        if r.recording() {
+            r.stop();
+        } else if let Some(dir) = recorder::videos_dir() {
+            r.start(dir);
+        }
+    }
+
+    fn can_adjust(&self) -> bool {
+        self.link == Link::Connected && self.streaming
+    }
+
+    pub fn has_white_balance(&self, mode: WhiteBalance) -> bool {
+        self.can_adjust() && self.look.white_balances.contains(&mode)
+    }
+
+    // Новое значение видно сразу, окончательное придёт в STATUS.
+
+    pub fn set_white_balance(&mut self, mode: WhiteBalance) {
+        if self.has_white_balance(mode) {
+            self.look.white_balance = mode;
+            self.send(Control::SetWhiteBalance { mode });
+        }
+    }
+
+    pub fn toggle_exposure_lock(&mut self) {
+        if let Some(on) = self.look.exposure_lock.as_mut().filter(|_| self.streaming) {
+            *on = !*on;
+            let locked = *on;
+            self.send(Control::SetExposureLock { locked });
+        }
+    }
+
+    pub fn toggle_focus_lock(&mut self) {
+        if let Some(on) = self.look.focus_lock.as_mut().filter(|_| self.streaming) {
+            *on = !*on;
+            let locked = *on;
+            self.send(Control::SetFocusLock { locked });
+        }
+    }
+
+    pub fn toggle_stabilization(&mut self) {
+        if let Some(on) = self.look.stabilization.as_mut().filter(|_| self.streaming) {
+            *on = !*on;
+            let enabled = *on;
+            self.send(Control::SetStabilization { enabled });
+        }
+    }
 
     pub fn select_phone(&mut self, phone: &Phone) {
         if !self.want_connected {
@@ -757,6 +881,16 @@ impl Session {
     pub fn reset_focus(&self) {
         self.send(Control::ResetFocus);
     }
+}
+
+/// Имя, которое телефон покажет рядом с кодом.
+fn computer_name() -> String {
+    let name = if cfg!(windows) {
+        std::env::var("COMPUTERNAME").ok()
+    } else {
+        std::fs::read_to_string("/proc/sys/kernel/hostname").ok()
+    };
+    name.map(|n| n.trim().to_owned()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -941,6 +1075,98 @@ mod tests {
         s.tick();
         let (_phone, hello) = accept(&listener);
         assert_eq!((hello.width, s.paused()), (1920, false));
+    }
+
+    /// Телефон с настоящей проверкой доступа.
+    struct Gate(TcpStream, Arc<std::sync::Mutex<String>>);
+
+    impl pairing::Host for Gate {
+        fn receive(&mut self) -> std::io::Result<Option<pairing::Auth>> {
+            let (kind, p) = read_message(&mut self.0, 10_000)?;
+            Ok((kind == MSG_AUTH).then(|| serde_json::from_slice(&p).unwrap()))
+        }
+        fn send(&mut self, auth: &pairing::Auth) -> std::io::Result<()> {
+            write_message(&mut self.0, MSG_AUTH, &[&to_json(auth)])
+        }
+        fn visible(&self) -> bool {
+            true
+        }
+        fn show(&mut self, prompt: Option<pairing::Prompt>) {
+            if let Some(pairing::Prompt::Code { code, .. }) = prompt {
+                *self.1.lock().unwrap() = code;
+            }
+        }
+        fn decision(&mut self) -> Option<bool> {
+            None
+        }
+    }
+
+    #[test]
+    fn pairs_with_a_code_once() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut s = session(listener.local_addr().unwrap());
+        let phone_keys = Arc::new(Keys::load(None));
+        let guard = |listener: &TcpListener, allowed| {
+            let (stream, hello) = accept(listener);
+            let code = Arc::new(std::sync::Mutex::default());
+            let (keys, shown) = (phone_keys.clone(), code.clone());
+            let thread = std::thread::spawn(move || {
+                let mut gate = Gate(stream, shown);
+                (pairing::guard(&mut gate, &keys, "phone", &hello, "ip", allowed).unwrap(), gate.0)
+            });
+            (thread, code)
+        };
+        s.tick();
+        let (thread, code) = guard(&listener, true);
+        tick_until(&mut s, "asked", |s| s.pairing == Some(Pairing::Code { wrong: false }));
+        s.enter_code("wrong");
+        assert_eq!(s.pairing, Some(Pairing::Checking));
+        tick_until(&mut s, "asked again", |s| s.pairing == Some(Pairing::Code { wrong: true }));
+        let right = code.lock().unwrap().clone();
+        s.enter_code(&right);
+        tick_until(&mut s, "paired", |s| s.pairing.is_none());
+        let (access, phone) = thread.join().unwrap();
+        assert_eq!(access, pairing::Access::Granted);
+
+        // после обрыва связи код уже не нужен
+        drop(phone);
+        tick_until(&mut s, "lost", |s| s.link == Link::Idle);
+        tick_until(&mut s, "retry", |s| s.link == Link::Connecting);
+        let (thread, _) = guard(&listener, false);
+        assert_eq!(thread.join().unwrap().0, pairing::Access::Granted);
+
+        // телефон забыл компьютер и новых не принимает — сами больше не подключаемся
+        phone_keys.forget_all();
+        tick_until(&mut s, "lost again", |s| s.link == Link::Idle);
+        tick_until(&mut s, "retry again", |s| s.link == Link::Connecting);
+        let (thread, _) = guard(&listener, false);
+        tick_until(&mut s, "refused", |s| !s.want_connected);
+        assert_eq!(thread.join().unwrap().0, pairing::Access::Refused);
+        assert!(s.last_error.is_some());
+    }
+
+    #[test]
+    fn camera_look_controls() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut s = session(listener.local_addr().unwrap());
+        s.tick();
+        let (mut phone, _) = accept(&listener);
+        status(
+            &mut phone,
+            r#"{"state":"streaming","camera":"front","whiteBalance":"auto","whiteBalances":["auto","daylight"],
+                "exposureLock":false,"stabilization":true}"#,
+        );
+        tick_until(&mut s, "streaming", |s| s.streaming);
+        assert!(matches!(command(&mut phone), Control::SetAudio { .. }));
+        s.set_white_balance(WhiteBalance::Cloudy); // у камеры нет
+        s.set_white_balance(WhiteBalance::Daylight);
+        assert_eq!(command(&mut phone), Control::SetWhiteBalance { mode: WhiteBalance::Daylight });
+        s.toggle_focus_lock(); // не поддерживается
+        s.toggle_exposure_lock();
+        assert_eq!(command(&mut phone), Control::SetExposureLock { locked: true });
+        s.toggle_stabilization();
+        assert_eq!(command(&mut phone), Control::SetStabilization { enabled: false });
+        assert_eq!(s.look.white_balance, WhiteBalance::Daylight);
     }
 
     #[test]

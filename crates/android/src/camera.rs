@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use wificam_core::camera::*;
 use wificam_core::lang::Lang;
-use wificam_core::proto::{CameraSide, Codec, SIZES};
+use wificam_core::proto::{CameraSide, Codec, WhiteBalance, SIZES};
 
 /// Через сколько после тапа вернуться к непрерывному автофокусу.
 const FOCUS_HOLD: Duration = Duration::from_millis(1500);
@@ -21,6 +21,8 @@ const MIN_ZOOM_RATIO_SDK: i32 = 30;
 
 type AfMode = acamera_metadata_enum_acamera_control_af_mode;
 type AfTrigger = acamera_metadata_enum_acamera_control_af_trigger;
+type VideoStabilization = acamera_metadata_enum_acamera_control_video_stabilization_mode;
+type Ois = acamera_metadata_enum_acamera_lens_optical_stabilization_mode;
 type FlashMode = acamera_metadata_enum_acamera_flash_mode;
 
 #[derive(Clone, Debug)]
@@ -73,6 +75,12 @@ pub struct State {
     pub exposure: f64,
     pub exposure_range: (f64, f64),
     pub exposure_step: f64,
+    pub white_balance: WhiteBalance,
+    pub white_balances: Vec<WhiteBalance>,
+    /// `None` — камера так не умеет (здесь и в двух следующих).
+    pub exposure_lock: Option<bool>,
+    pub focus_lock: Option<bool>,
+    pub stabilization: Option<bool>,
 }
 
 impl State {
@@ -94,6 +102,11 @@ impl State {
             exposure: 0.0,
             exposure_range: (0.0, 0.0),
             exposure_step: 0.0,
+            white_balance: WhiteBalance::Auto,
+            white_balances: Vec::new(),
+            exposure_lock: None,
+            focus_lock: None,
+            stabilization: None,
         }
     }
 }
@@ -109,6 +122,10 @@ pub enum Command {
     Focus(f64, f64),
     ResetFocus,
     Exposure(f64),
+    WhiteBalance(WhiteBalance),
+    ExposureLock(bool),
+    FocusLock(bool),
+    Stabilization(bool),
     Bitrate(i32),
 }
 
@@ -189,6 +206,10 @@ struct Active {
     exposure_steps: (i32, i32),
     exposure_step: f64,
     focus_until: Option<Instant>,
+    /// Баланс белого можно зафиксировать вместе с экспозицией.
+    awb_lock: bool,
+    video_stabilization: bool,
+    ois: bool,
 }
 
 struct Worker {
@@ -200,6 +221,9 @@ struct Worker {
     failed: HashSet<String>,
     state: State,
     active: Option<Active>,
+    /// Выбор пользователя: сохраняется при смене объектива.
+    white_balance: WhiteBalance,
+    stabilization: bool,
     /// Камеру забрало другое приложение: когда попробовать снова.
     retry_at: Option<Instant>,
 }
@@ -227,6 +251,8 @@ impl Worker {
             failed: HashSet::new(),
             state,
             active: None,
+            white_balance: WhiteBalance::Auto,
+            stabilization: false,
             retry_at: None,
         }
     }
@@ -271,6 +297,10 @@ impl Worker {
             Command::Focus(x, y) => self.focus_at(x, y),
             Command::ResetFocus => self.reset_focus(),
             Command::Exposure(ev) => self.set_exposure(ev),
+            Command::WhiteBalance(mode) => self.set_white_balance(mode),
+            Command::ExposureLock(locked) => self.lock_exposure(locked),
+            Command::FocusLock(locked) => self.lock_focus(locked),
+            Command::Stabilization(on) => self.set_stabilization(on),
             Command::Bitrate(bitrate) => {
                 self.params.bitrate = bitrate;
                 self.state.bitrate = bitrate;
@@ -505,9 +535,22 @@ impl Worker {
         self.state.exposure_range = (ev(exposure_steps.0), ev(exposure_steps.1));
         self.state.exposure_step = round_to(exposure_step, 1000.0);
 
-        let has_ois = m
+        let ois = m
             .u8s(Tag::ACAMERA_LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
-            .contains(&(acamera_metadata_enum_acamera_lens_optical_stabilization_mode::ACAMERA_LENS_OPTICAL_STABILIZATION_MODE_ON.0 as u8));
+            .contains(&(Ois::ACAMERA_LENS_OPTICAL_STABILIZATION_MODE_ON.0 as u8));
+        let video_stabilization = m
+            .u8s(Tag::ACAMERA_CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+            .contains(&(VideoStabilization::ACAMERA_CONTROL_VIDEO_STABILIZATION_MODE_ON.0 as u8));
+        self.state.stabilization = (ois || video_stabilization).then_some(self.stabilization);
+        let awb_modes = m.u8s(Tag::ACAMERA_CONTROL_AWB_AVAILABLE_MODES);
+        self.state.white_balances =
+            WhiteBalance::ALL.into_iter().filter(|w| awb_modes.contains(&w.android_mode())).collect();
+        self.state.white_balance =
+            Some(self.white_balance).filter(|w| self.state.white_balances.contains(w)).unwrap_or_default();
+        let has = |tag| m.u8s(tag).first() == Some(&1);
+        self.state.exposure_lock = has(Tag::ACAMERA_CONTROL_AE_LOCK_AVAILABLE).then_some(false);
+        let awb_lock = has(Tag::ACAMERA_CONTROL_AWB_LOCK_AVAILABLE);
+        self.state.focus_lock = af_trigger.map(|_| false);
 
         let session = next_session();
         let device = manager.open(&id, session, self.lost.clone()).map_err(|e| e.to_string())?;
@@ -551,22 +594,9 @@ impl Worker {
                 Tag::ACAMERA_CONTROL_AE_MODE,
                 acamera_metadata_enum_acamera_control_ae_mode::ACAMERA_CONTROL_AE_MODE_ON.0,
             )?;
-            c.set_u8(
-                Tag::ACAMERA_CONTROL_AWB_MODE,
-                acamera_metadata_enum_acamera_control_awb_mode::ACAMERA_CONTROL_AWB_MODE_AUTO.0,
-            )?;
+            c.set_u8(Tag::ACAMERA_CONTROL_AWB_MODE, self.state.white_balance.android_mode() as u32)?;
             if let Some(af) = af_mode {
                 c.set_u8(Tag::ACAMERA_CONTROL_AF_MODE, af.0)?;
-            }
-            c.set_u8(
-                Tag::ACAMERA_CONTROL_VIDEO_STABILIZATION_MODE,
-                acamera_metadata_enum_acamera_control_video_stabilization_mode::ACAMERA_CONTROL_VIDEO_STABILIZATION_MODE_OFF.0,
-            )?;
-            if has_ois {
-                c.set_u8(
-                    Tag::ACAMERA_LENS_OPTICAL_STABILIZATION_MODE,
-                    acamera_metadata_enum_acamera_lens_optical_stabilization_mode::ACAMERA_LENS_OPTICAL_STABILIZATION_MODE_OFF.0,
-                )?;
             }
             if let Some((lo, hi)) = fps_range {
                 c.set_i32s(Tag::ACAMERA_CONTROL_AE_TARGET_FPS_RANGE, &[lo, hi])?;
@@ -584,7 +614,11 @@ impl Worker {
                 exposure_steps,
                 exposure_step,
                 focus_until: None,
+                awb_lock,
+                video_stabilization,
+                ois,
             };
+            active.write_stabilization(self.state.stabilization == Some(true))?;
             active.write_zoom(self.state.zoom)?;
             active.capture.start()?;
             Ok(active)
@@ -636,7 +670,9 @@ impl Worker {
                 active.capture.set_u8(Tag::ACAMERA_CONTROL_AF_MODE, mode.0)?;
                 active.capture.apply()?;
                 active.trigger(AfTrigger::ACAMERA_CONTROL_AF_TRIGGER_START)?;
-                active.focus_until = Some(Instant::now() + FOCUS_HOLD);
+                // зафиксированный фокус переходит на новую точку и там остаётся
+                let locked = self.state.focus_lock == Some(true);
+                active.focus_until = (!locked).then(|| Instant::now() + FOCUS_HOLD);
                 return Ok(());
             }
         }
@@ -656,11 +692,65 @@ impl Worker {
         if let Some(array) = active.lens.active_array {
             active.set_regions(array)?;
         }
-        if active.focus_until.is_some() {
+        let locked = self.state.focus_lock.as_mut().is_some_and(std::mem::take);
+        if locked || active.focus_until.is_some() {
             active.trigger(AfTrigger::ACAMERA_CONTROL_AF_TRIGGER_CANCEL)?;
         }
         active.continuous_focus()?;
         active.capture.apply()
+    }
+
+    fn set_white_balance(&mut self, mode: WhiteBalance) -> Result<(), CameraError> {
+        let Some(active) = self.active.as_mut().filter(|_| self.state.white_balances.contains(&mode)) else {
+            return Ok(());
+        };
+        active.capture.set_u8(Tag::ACAMERA_CONTROL_AWB_MODE, mode.android_mode() as u32)?;
+        active.capture.apply()?;
+        (self.white_balance, self.state.white_balance) = (mode, mode);
+        Ok(())
+    }
+
+    /// Вместе с экспозицией фиксирует и баланс белого: иначе цвет продолжал бы меняться.
+    fn lock_exposure(&mut self, locked: bool) -> Result<(), CameraError> {
+        let Some(active) = self.active.as_mut().filter(|_| self.state.exposure_lock.is_some()) else {
+            return Ok(());
+        };
+        active.capture.set_u8(Tag::ACAMERA_CONTROL_AE_LOCK, locked as u32)?;
+        if active.awb_lock {
+            active.capture.set_u8(Tag::ACAMERA_CONTROL_AWB_LOCK, locked as u32)?;
+        }
+        active.capture.apply()?;
+        self.state.exposure_lock = Some(locked);
+        Ok(())
+    }
+
+    fn lock_focus(&mut self, locked: bool) -> Result<(), CameraError> {
+        let Some(active) = &mut self.active else { return Ok(()) };
+        let Some(mode) = active.af_trigger.filter(|_| self.state.focus_lock.is_some()) else { return Ok(()) };
+        if locked {
+            // одиночный автофокус наводится один раз и больше не двигается
+            active.capture.set_u8(Tag::ACAMERA_CONTROL_AF_MODE, mode.0)?;
+            active.capture.apply()?;
+            active.trigger(AfTrigger::ACAMERA_CONTROL_AF_TRIGGER_START)?;
+            active.focus_until = None;
+        } else {
+            active.trigger(AfTrigger::ACAMERA_CONTROL_AF_TRIGGER_CANCEL)?;
+            active.continuous_focus()?;
+            active.capture.apply()?;
+        }
+        self.state.focus_lock = Some(locked);
+        Ok(())
+    }
+
+    fn set_stabilization(&mut self, on: bool) -> Result<(), CameraError> {
+        let Some(active) = self.active.as_mut().filter(|_| self.state.stabilization.is_some()) else {
+            return Ok(());
+        };
+        active.write_stabilization(on)?;
+        active.capture.apply()?;
+        self.stabilization = on;
+        self.state.stabilization = Some(on);
+        Ok(())
     }
 
     fn set_exposure(&mut self, ev: f64) -> Result<(), CameraError> {
@@ -677,6 +767,23 @@ impl Worker {
 }
 
 impl Active {
+    fn write_stabilization(&mut self, on: bool) -> Result<(), CameraError> {
+        // вместе они мешают друг другу, поэтому оптическая — только если нет цифровой
+        let video = match on && self.video_stabilization {
+            true => VideoStabilization::ACAMERA_CONTROL_VIDEO_STABILIZATION_MODE_ON,
+            false => VideoStabilization::ACAMERA_CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+        };
+        self.capture.set_u8(Tag::ACAMERA_CONTROL_VIDEO_STABILIZATION_MODE, video.0)?;
+        if self.ois {
+            let ois = match on && !self.video_stabilization {
+                true => Ois::ACAMERA_LENS_OPTICAL_STABILIZATION_MODE_ON,
+                false => Ois::ACAMERA_LENS_OPTICAL_STABILIZATION_MODE_OFF,
+            };
+            self.capture.set_u8(Tag::ACAMERA_LENS_OPTICAL_STABILIZATION_MODE, ois.0)?;
+        }
+        Ok(())
+    }
+
     fn write_zoom(&mut self, z: f64) -> Result<(), CameraError> {
         match self.zoom_mode {
             // Пресет 0.5× на телефоне с минимумом 0.6× означает «самый широкий угол».

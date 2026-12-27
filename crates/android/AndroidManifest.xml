@@ -23,6 +23,7 @@
     <application
         android:allowBackup="false"
         android:extractNativeLibs="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="WiFiCam"
         android:supportsRtl="false"
         android:theme="@android:style/Theme.Material.NoActionBar">

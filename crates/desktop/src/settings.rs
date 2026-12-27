@@ -131,6 +131,8 @@ pub struct Settings {
     pub last_phone_name: Option<String>,
     /// Адрес, введённый вручную: телефон остаётся в списке и после перезапуска.
     pub manual_address: Option<String>,
+    /// Искать телефоны, подключённые по USB.
+    pub usb: bool,
     /// Закрытое окно остаётся значком в трее.
     pub minimize_to_tray: bool,
     /// Пользователю уже сказали, что программа осталась в трее.
@@ -171,6 +173,7 @@ impl Default for Settings {
             last_phone_id: None,
             last_phone_name: None,
             manual_address: None,
+            usb: false,
             adaptive_bitrate: true,
             minimize_to_tray: true,
             tray_hint_shown: false,
@@ -201,6 +204,11 @@ fn config_dir() -> Option<PathBuf> {
         return Some(env_dir("LOCALAPPDATA")?.join("WiFiCam"));
     }
     Some(env_dir("XDG_CONFIG_HOME").or_else(|| Some(env_dir("HOME")?.join(".config")))?.join("wificam"))
+}
+
+/// Ключи сопряжённых телефонов.
+pub fn pairing_file() -> Option<PathBuf> {
+    Some(config_dir()?.join("pairing.json"))
 }
 
 /// Каталог для журнала.

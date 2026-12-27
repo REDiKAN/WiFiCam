@@ -18,7 +18,16 @@ pub struct Line {
     pub gap: f32,
     pub bold: bool,
     /// Кнопка: белый текст на прямоугольнике цвета `color`.
-    pub button: bool,
+    pub button: Option<Button>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Button {
+    Disconnect,
+    Allow,
+    Deny,
+    /// Забыть сопряжённые компьютеры.
+    Forget,
 }
 
 /// Прямоугольник кнопки в пикселях окна: левый верхний и правый нижний углы.
@@ -40,17 +49,22 @@ impl Screen {
         Self { font }
     }
 
-    /// Рисует строки по центру окна и возвращает место кнопки. `scale` — пикселей в dp.
-    pub fn draw(&self, window: &NativeWindow, scale: f32, lines: &[Line]) -> std::io::Result<Option<Area>> {
+    /// Рисует строки по центру окна и возвращает места кнопок. `scale` — пикселей в dp.
+    pub fn draw(
+        &self,
+        window: &NativeWindow,
+        scale: f32,
+        lines: &[Line],
+    ) -> std::io::Result<Vec<(Button, Area)>> {
         window.set_buffers_geometry(0, 0, Some(HardwareBufferFormat::R8G8B8A8_UNORM))?;
         let mut guard = window.lock(None)?;
         let (w, h, stride) = (guard.width(), guard.height(), guard.stride());
-        let Some(bytes) = guard.bytes() else { return Ok(None) };
+        let Some(bytes) = guard.bytes() else { return Ok(Vec::new()) };
         let px = |c: Color| [c[0], c[1], c[2], 255].map(MaybeUninit::new);
         for p in bytes.chunks_exact_mut(4) {
             p.copy_from_slice(&px(BACKGROUND));
         }
-        let Some(font) = &self.font else { return Ok(None) };
+        let Some(font) = &self.font else { return Ok(Vec::new()) };
 
         let max_width = w as f32 - 64.0 * scale;
         let rows: Vec<(f32, &Line, String)> = lines
@@ -62,17 +76,17 @@ impl Screen {
                     .map(move |(i, t)| (if i == 0 { l.gap * scale } else { 0.0 }, l, t))
             })
             .collect();
-        let pad_y = |l: &Line| if l.button { BUTTON_PADDING.1 * scale } else { 0.0 };
+        let pad_y = |l: &Line| if l.button.is_some() { BUTTON_PADDING.1 * scale } else { 0.0 };
         let total: f32 =
             rows.iter().map(|(gap, l, _)| gap + line_height(font, l.size * scale) + 2.0 * pad_y(l)).sum();
-        let mut button = None;
+        let mut buttons = Vec::new();
         let mut y = ((h as f32 - total) / 2.0).max(0.0);
         for (gap, line, text) in &rows {
             let size = line.size * scale;
             y += gap + pad_y(line);
             let baseline = y + font.as_scaled(size).ascent();
             let x = (w as f32 - text_width(font, size, text)) / 2.0;
-            if line.button {
+            if let Some(button) = line.button {
                 let (px_x, px_y) = (BUTTON_PADDING.0 * scale, pad_y(line));
                 let right = x + text_width(font, size, text) + px_x;
                 let area = [x - px_x, y - px_y, right, y + line_height(font, size) + px_y];
@@ -80,9 +94,9 @@ impl Screen {
                     let i = (px_y * stride + px_x) * 4;
                     bytes[i..i + 4].copy_from_slice(&px(line.color));
                 });
-                button = Some(area);
+                buttons.push((button, area));
             }
-            let color = if line.button { [0xFF; 3] } else { line.color };
+            let color = if line.button.is_some() { [0xFF; 3] } else { line.color };
             // системный шрифт обычный, жирность имитируется сдвигом на долю пикселя
             let passes = if line.bold { 2 } else { 1 };
             for pass in 0..passes {
@@ -102,7 +116,7 @@ impl Screen {
             }
             y += line_height(font, size) + pad_y(line);
         }
-        Ok(button)
+        Ok(buttons)
     }
 }
 

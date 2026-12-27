@@ -12,6 +12,8 @@ pub const DISCOVER_REQUEST: &[u8] = b"WIFICAM_DISCOVER_V1";
 pub const MSG_HELLO: u8 = 0x01;
 pub const MSG_CONTROL: u8 = 0x02;
 pub const MSG_STATUS: u8 = 0x03;
+/// Сопряжение, в обе стороны: `pairing::Auth`. Приходит до первого STATUS.
+pub const MSG_AUTH: u8 = 0x04;
 pub const MSG_VIDEO: u8 = 0x10;
 pub const MSG_CONFIG: u8 = 0x11;
 pub const MSG_AUDIO: u8 = 0x12;
@@ -212,6 +214,39 @@ impl From<CameraSide> for &'static str {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "&'static str")]
+pub enum WhiteBalance {
+    #[default]
+    Auto,
+    Incandescent,
+    Fluorescent,
+    Daylight,
+    Cloudy,
+}
+
+impl WhiteBalance {
+    pub const ALL: [Self; 5] =
+        [Self::Auto, Self::Incandescent, Self::Fluorescent, Self::Daylight, Self::Cloudy];
+
+    /// Значение ACAMERA_CONTROL_AWB_MODE_*.
+    pub fn android_mode(self) -> u8 {
+        [1, 2, 3, 5, 6][self as usize]
+    }
+}
+
+impl From<String> for WhiteBalance {
+    fn from(s: String) -> Self {
+        Self::ALL.into_iter().find(|w| <&str>::from(*w) == s).unwrap_or_default()
+    }
+}
+
+impl From<WhiteBalance> for &'static str {
+    fn from(w: WhiteBalance) -> Self {
+        ["auto", "incandescent", "fluorescent", "daylight", "cloudy"][w as usize]
+    }
+}
+
 /// Видеокодек. Версии 1.x этого поля не знают и всегда используют H.264.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "String", into = "&'static str")]
@@ -309,6 +344,12 @@ pub struct Hello {
     /// ПК понимает `STATE_DISCONNECTED` и не переподключается после него сам.
     #[serde(rename = "phoneDisconnect")]
     pub phone_disconnect: bool,
+    /// 1 — ПК умеет сопряжение (`pairing`); 0 — старая версия.
+    pub pairing: u32,
+    #[serde(rename = "pcId")]
+    pub pc_id: String,
+    #[serde(rename = "pcName")]
+    pub pc_name: String,
 }
 
 impl Default for Hello {
@@ -322,6 +363,9 @@ impl Default for Hello {
             camera: CameraSide::Front,
             codec: Codec::H264,
             phone_disconnect: false,
+            pairing: 0,
+            pc_id: String::new(),
+            pc_name: String::new(),
         }
     }
 }
@@ -360,6 +404,20 @@ pub enum Control {
     ResetFocus,
     SetExposure {
         ev: f64,
+    },
+    SetWhiteBalance {
+        mode: WhiteBalance,
+    },
+    /// Экспозиция и баланс белого остаются такими, как сейчас.
+    SetExposureLock {
+        locked: bool,
+    },
+    /// Фокус остаётся на текущем расстоянии.
+    SetFocusLock {
+        locked: bool,
+    },
+    SetStabilization {
+        enabled: bool,
     },
     SetBitrate {
         bitrate: u32,
@@ -410,6 +468,18 @@ pub struct Status {
     pub exposure_max: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exposure_step: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub white_balance: Option<WhiteBalance>,
+    /// Режимы, которые есть у этой камеры.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub white_balances: Option<Vec<WhiteBalance>>,
+    /// Нет поля — камера так не умеет (здесь и в двух следующих).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exposure_lock: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus_lock: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stabilization: Option<bool>,
     /// Кодек следующих за этим сообщением данных; нет поля — H.264.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codec: Option<Codec>,
@@ -620,6 +690,28 @@ mod tests {
             br#"{"cmd":"set_audio","enabled":true,"source":"mic_system"}"#
         );
         assert_eq!(to_json(&Control::SetPaused { paused: true }), br#"{"cmd":"set_paused","paused":true}"#);
+    }
+
+    #[test]
+    fn camera_controls() {
+        assert_eq!(
+            to_json(&Control::SetWhiteBalance { mode: WhiteBalance::Daylight }),
+            br#"{"cmd":"set_white_balance","mode":"daylight"}"#
+        );
+        for w in WhiteBalance::ALL {
+            assert_eq!(WhiteBalance::from(<&str>::from(w).to_owned()), w);
+        }
+        let st: Status = serde_json::from_str(
+            r#"{"whiteBalance":"cloudy","whiteBalances":["auto","cloudy"],"focusLock":true}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (st.white_balance, st.focus_lock, st.stabilization),
+            (Some(WhiteBalance::Cloudy), Some(true), None)
+        );
+        // ПК версии 1.x о сопряжении не знает
+        let h: Hello = serde_json::from_str(r#"{"width":1920}"#).unwrap();
+        assert_eq!((h.pairing, h.pc_id.as_str()), (0, ""));
     }
 
     #[test]

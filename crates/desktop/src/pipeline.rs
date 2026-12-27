@@ -3,6 +3,7 @@
 use crate::audio::Audio;
 use crate::decoder::Decoder;
 use crate::overlay::{Overlay, OverlaySettings};
+use crate::recorder::Recorder;
 use crate::stats::Counters;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -69,6 +70,7 @@ impl FrameStore {
 pub struct Pipeline {
     pub frames: Arc<FrameStore>,
     pub audio: Audio,
+    pub recorder: Recorder,
     mirror: AtomicBool,
     /// Вместо картинки — чёрный кадр, поток при этом не прерывается.
     shutter: AtomicBool,
@@ -170,6 +172,7 @@ impl Pipeline {
         inner.decoder = None;
         self.frames.clear();
         self.audio.reset(inner.session);
+        self.recorder.reset();
         inner.session
     }
 
@@ -180,6 +183,7 @@ impl Pipeline {
             inner.codec = codec;
             inner.decoder = None;
             inner.header.clear();
+            self.recorder.set_codec(codec);
         }
     }
 
@@ -193,6 +197,7 @@ impl Pipeline {
             let mut inner = self.inner.lock().unwrap();
             if session == inner.session {
                 inner.delay = Delay::default(); // у новой камеры может быть другое начало отсчёта
+                self.recorder.set_header(data);
             }
             if session == inner.session && inner.codec != Codec::H264 {
                 // эти декодеры ждут заголовок в одном пакете с ключевым кадром
@@ -204,6 +209,21 @@ impl Pipeline {
             }
         }
         self.decode(session, data, false, true, None)
+    }
+
+    /// Размер кадров, которые придут дальше; нулевой — ещё неизвестен.
+    pub fn set_stream_size(&self, session: u64, w: u32, h: u32) {
+        if session == self.inner.lock().unwrap().session {
+            self.recorder.set_size((w > 0 && h > 0).then_some((w, h)));
+        }
+    }
+
+    /// `frame` — AAC без заголовка.
+    pub fn on_audio(&self, session: u64, frame: &[u8], pts_us: i64) {
+        if session == self.inner.lock().unwrap().session && !self.audio.muted() {
+            self.recorder.audio(frame, pts_us);
+        }
+        self.audio.on_audio(session, frame);
     }
 
     pub fn on_video(&self, session: u64, data: &[u8], keyframe: bool, pts_us: i64) -> Result<(), String> {
@@ -228,6 +248,11 @@ impl Pipeline {
         counters.bytes += data.len() as u64;
         if let Some(pts) = pts_us {
             counters.delay_ms = delay.measure(started, pts);
+            // до декодера: для записи он не нужен
+            match self.shutter() {
+                true => self.recorder.skip_video(),
+                false => self.recorder.video(data, keyframe, pts, self.rotation()),
+            }
         }
         let decoder = match decoder {
             Some(d) => d,

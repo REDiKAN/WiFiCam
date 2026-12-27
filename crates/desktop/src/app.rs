@@ -1,12 +1,15 @@
 //! Окно приложения.
 
+use crate::client::Pairing;
 use crate::discovery::Phone;
 use crate::engine::{Action, Engine, Snapshot};
+use crate::recorder;
 use crate::session::{CodecSupport, Link, Session};
 use crate::settings::{Resolution, FPS};
 use crate::settings_ui::{saver_notice, sound_card, Page};
 use crate::tools::Tools;
 use crate::update;
+use crate::usb;
 use crate::vcam::Problem;
 use eframe::egui::*;
 use std::sync::{Arc, Mutex};
@@ -14,7 +17,8 @@ use std::time::{Duration, Instant};
 use wificam_core::convert::nv12_to_rgba_scaled;
 use wificam_core::geometry::fit_rect;
 use wificam_core::lang::Lang;
-use wificam_core::proto::{CameraSide, Codec, BITRATE_RANGE};
+use wificam_core::pairing::CODE_LEN;
+use wificam_core::proto::{CameraSide, Codec, WhiteBalance, BITRATE_RANGE};
 
 const fn rgb(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
@@ -56,6 +60,8 @@ const BAR_HEIGHT: f32 = 58.0;
 const MARGIN: i8 = 16;
 /// Столько ждём второй щелчок, прежде чем считать первый одиночным (как в egui).
 const DOUBLE_CLICK: Duration = Duration::from_millis(300);
+/// Сколько видно, куда сохранена запись.
+const RECORDING_NOTE: Duration = Duration::from_secs(8);
 const ZOOM_WHEEL_STEP: f64 = 0.25;
 /// Меньшие значения выставляет только автоматика.
 const SLIDER_MIN_BITRATE: u32 = 1_000_000;
@@ -70,6 +76,8 @@ pub struct App {
     address: Option<Address>,
     /// Открытая страница настроек.
     settings: Option<Page>,
+    /// Введённая часть кода с телефона.
+    code: String,
     /// Нажата кнопка снимка: он делается, когда сессия уже не заблокирована.
     snapshot: bool,
     /// Высота карточек под превью и добавка к коротким столбцам — из прошлого кадра.
@@ -125,6 +133,7 @@ impl App {
             preview: Preview::default(),
             address: None,
             settings: None,
+            code: String::new(),
             snapshot: false,
             below: 330.0,
             stretch: [0.0; 2],
@@ -180,6 +189,7 @@ impl eframe::App for App {
                 ui.ctx().request_repaint();
             }
         });
+        self.pairing_window(ui.ctx(), &mut s);
         if let Some(e) = engine.filter(|_| std::mem::take(&mut self.snapshot)) {
             drop(s);
             e.act(Action::Snapshot);
@@ -433,6 +443,63 @@ impl App {
 }
 
 impl App {
+    /// Код с телефона при первом подключении.
+    fn pairing_window(&mut self, ctx: &Context, s: &mut Session) {
+        let l = s.lang;
+        let Some(step) = s.pairing else {
+            self.code.clear();
+            return;
+        };
+        let (mut submit, mut cancel) = (false, false);
+        let modal = Modal::new(Id::unique("pairing")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.label(RichText::new(l.pick("Сопряжение с телефоном", "Pair with the phone")).size(16.0));
+            if step == Pairing::Open {
+                caption(
+                    ui,
+                    l.pick(
+                        "Откройте WiFiCam на телефоне: на его экране появится код.",
+                        "Open WiFiCam on the phone: a code will appear on its screen.",
+                    ),
+                );
+            } else {
+                caption(
+                    ui,
+                    l.pick(
+                        "Введите код с экрана телефона. Это нужно один раз.",
+                        "Enter the code from the phone's screen. You only do this once.",
+                    ),
+                );
+                let ready = matches!(step, Pairing::Code { .. });
+                let field = TextEdit::singleline(&mut self.code)
+                    .hint_text("000000")
+                    .char_limit(CODE_LEN)
+                    .font(FontId::proportional(22.0))
+                    .desired_width(f32::INFINITY);
+                let field = ui.add_enabled(ready, field);
+                field.widget_info(|| WidgetInfo::labeled(Role::TextInput, ready, "PIN"));
+                self.code.retain(|c| c.is_ascii_digit());
+                if step == (Pairing::Code { wrong: true }) {
+                    let text =
+                        l.pick("Код не подошёл, попробуйте ещё раз.", "That code did not work, try again.");
+                    ui.label(RichText::new(text).size(12.0).color(ERROR_TEXT));
+                }
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if ready && !field.has_focus() && !enter {
+                    field.request_focus();
+                }
+                let complete = ready && self.code.len() == CODE_LEN;
+                submit = primary(ui, l.pick("Подключить", "Pair"), complete, 34.0) || enter && complete;
+            }
+            cancel = ui.button(l.pick("Отмена", "Cancel")).clicked();
+        });
+        if submit {
+            s.enter_code(&std::mem::take(&mut self.code));
+        } else if cancel || modal.should_close() {
+            s.toggle_connection();
+        }
+    }
+
     /// Кнопки и статистика под превью.
     fn bar(&mut self, ui: &mut Ui, s: &mut Session, engine: Option<&Engine>) {
         let l = s.lang;
@@ -443,6 +510,12 @@ impl App {
                 Some(Snapshot::NoFrame) => l.pick("Нет кадра", "No picture"),
                 Some(Snapshot::Failed) => l.pick("Не удалось", "Failed"),
                 None => l.pick("Снимок", "Snapshot"),
+            };
+            let recording = match s.pipeline.recorder.state() {
+                recorder::State::Recording { since, .. } => {
+                    Some(format!("{} {}", l.pick("Стоп", "Stop"), recorder::elapsed(since.elapsed())))
+                }
+                _ => None,
             };
             let audible = s.settings.audio_enabled && !s.settings.mic_muted;
             let buttons = [
@@ -462,6 +535,15 @@ impl App {
                     l.pick("Скопировать кадр в буфер обмена", "Copy the picture to the clipboard"),
                 ),
                 (
+                    recording.as_deref().unwrap_or(l.pick("Запись", "Record")),
+                    recording.is_some(),
+                    recording.is_some() || s.streaming,
+                    l.pick(
+                        "Записать видео в файл в исходном качестве, без зеркала и оверлеев",
+                        "Record the video to a file in original quality, without the mirror and overlays",
+                    ),
+                ),
+                (
                     l.pick("Микрофон", "Microphone"),
                     audible,
                     true,
@@ -472,16 +554,35 @@ impl App {
             match toggles(ui, buttons) {
                 Some(0) => s.pipeline.set_shutter(!s.pipeline.shutter()),
                 Some(1) => self.snapshot = true,
-                Some(2) => s.update_settings(|s| (s.audio_enabled, s.mic_muted) = (true, audible)),
+                Some(2) => s.toggle_recording(),
+                Some(3) => s.update_settings(|s| (s.audio_enabled, s.mic_muted) = (true, audible)),
                 Some(_) => {
                     self.settings = if self.settings.is_some() { None } else { Some(Page::new()) };
                 }
                 None => {}
             }
-            let text = statistics(s);
+            let text = recording_note(s).unwrap_or_else(|| statistics(s));
             ui.add(Label::new(RichText::new(text).size(12.0).color(MUTED)).truncate());
         });
     }
+}
+
+/// Чем закончилась недавняя запись.
+fn recording_note(s: &Session) -> Option<String> {
+    let l = s.lang;
+    let (at, text) = match s.pipeline.recorder.state() {
+        recorder::State::Saved { file, at } => {
+            (at, format!("{}: {}", l.pick("Запись сохранена", "Recording saved"), file.display()))
+        }
+        recorder::State::Empty { at } => {
+            (at, l.pick("Видео не было, записывать нечего.", "There was no video to record.").into())
+        }
+        recorder::State::Failed { error, at } => {
+            (at, format!("{}: {error}", l.pick("Не удалось записать видео", "Could not record the video")))
+        }
+        recorder::State::Idle | recorder::State::Recording { .. } => return None,
+    };
+    (at.elapsed() < RECORDING_NOTE).then_some(text)
 }
 
 fn statistics(s: &Session) -> String {
@@ -544,7 +645,39 @@ fn phone_card(ui: &mut Ui, s: &mut Session, address: &mut Option<Address>) {
     caption(ui, &describe(s).detail);
     if !s.want_connected {
         address_row(ui, s, address);
+        usb_row(ui, s);
     }
+}
+
+fn usb_row(ui: &mut Ui, s: &mut Session) {
+    let l = s.lang;
+    let mut on = s.settings.usb;
+    let tip = l.pick(
+        "Надёжнее и быстрее Wi-Fi. На телефоне нужна «Отладка по USB», на компьютере — adb.",
+        "Steadier and faster than Wi-Fi. Needs USB debugging on the phone and adb on the computer.",
+    );
+    let text = RichText::new(l.pick("Искать и по USB-кабелю", "Look for phones on USB too")).size(12.0);
+    if ui.checkbox(&mut on, text).on_hover_text(tip).changed() {
+        s.set_usb(on);
+    }
+    if !on {
+        return;
+    }
+    let text = match s.usb_state() {
+        usb::State::Ready | usb::State::Searching => return,
+        usb::State::NoAdb => l.pick(
+            "Не найдена программа adb (Android Platform Tools).",
+            "The adb program (Android Platform Tools) was not found.",
+        ),
+        usb::State::NoPhone => l.pick(
+            "Подключите телефон и включите на нём «Отладку по USB».",
+            "Plug the phone in and turn on USB debugging on it.",
+        ),
+        usb::State::Unauthorized => {
+            l.pick("Разрешите отладку на экране телефона.", "Allow debugging on the phone's screen.")
+        }
+    };
+    hint(ui, text);
 }
 
 /// Подключение по адресу, если поиск не находит телефон (например, мешает брандмауэр).
@@ -687,6 +820,40 @@ fn focus_card(ui: &mut Ui, s: &mut Session) {
     if let Some(v) = slider(ui, name, can, e.value, range, step, &text) {
         s.drag_exposure(v);
     }
+    let look = &s.look;
+    let locks = [
+        (
+            l.pick("Держать EV", "Lock EV"),
+            look.exposure_lock == Some(true),
+            s.streaming && look.exposure_lock.is_some(),
+            l.pick(
+                "Яркость и цвет перестают подстраиваться под сцену",
+                "Brightness and colour stop adapting to the scene",
+            ),
+        ),
+        (
+            l.pick("Держать фокус", "Lock focus"),
+            look.focus_lock == Some(true),
+            s.streaming && look.focus_lock.is_some(),
+            l.pick("Фокус остаётся на текущем расстоянии", "Focus stays at the current distance"),
+        ),
+    ];
+    match toggles(ui, locks) {
+        Some(0) => s.toggle_exposure_lock(),
+        Some(_) => s.toggle_focus_lock(),
+        None => {}
+    }
+    white_balance_row(ui, s);
+    let on = s.look.stabilization;
+    let tip = l.pick(
+        "Сглаживает дрожание рук; картинка может стать чуть крупнее",
+        "Smooths shaky hands; the picture may get slightly cropped",
+    );
+    let button =
+        (l.pick("Стабилизация", "Stabilization"), on == Some(true), s.streaming && on.is_some(), tip);
+    if toggles(ui, [button]).is_some() {
+        s.toggle_stabilization();
+    }
     if primary(ui, l.pick("Сброс фокуса", "Reset focus"), s.link == Link::Connected, 32.0) {
         s.reset_focus();
     }
@@ -697,6 +864,30 @@ fn focus_card(ui: &mut Ui, s: &mut Session) {
             "Click the preview to focus, double-click to reset",
         ),
     );
+}
+
+fn white_balance_row(ui: &mut Ui, s: &mut Session) {
+    let l = s.lang;
+    caption(ui, l.pick("Баланс белого", "White balance"));
+    let buttons = WhiteBalance::ALL.map(|w| {
+        let (label, tip) = match w {
+            WhiteBalance::Auto => {
+                (l.pick("Авто", "Auto"), l.pick("Подбирает камера", "Picked by the camera"))
+            }
+            WhiteBalance::Incandescent => {
+                (l.pick("Лампа", "Bulb"), l.pick("Лампа накаливания", "Incandescent light"))
+            }
+            WhiteBalance::Fluorescent => {
+                (l.pick("Люм.", "Tube"), l.pick("Люминесцентная лампа", "Fluorescent light"))
+            }
+            WhiteBalance::Daylight => (l.pick("День", "Sun"), l.pick("Дневной свет", "Daylight")),
+            WhiteBalance::Cloudy => (l.pick("Тучи", "Cloud"), l.pick("Облачно", "Cloudy")),
+        };
+        (label, s.look.white_balance == w, s.has_white_balance(w), tip)
+    });
+    if let Some(i) = toggles(ui, buttons) {
+        s.set_white_balance(WhiteBalance::ALL[i]);
+    }
 }
 
 fn video_card(ui: &mut Ui, s: &mut Session) {
@@ -1058,6 +1249,25 @@ mod tests {
         assert_eq!(h.state().stretch.iter().filter(|s| **s > 0.0).count(), 1);
     }
 
+    /// Код вводится в окне; лишние символы не мешают, без шести цифр кнопка недоступна.
+    #[test]
+    fn pairing_code() {
+        let mut h = harness(Lang::En);
+        h.step();
+        h.state().session.lock().unwrap().pairing = Some(Pairing::Code { wrong: true });
+        h.run_steps(3);
+        assert!(h.query_by_label("That code did not work, try again.").is_some());
+        for (text, code, ready) in [("12a4", "124", false), ("567", "124567", true)] {
+            h.get_by_label("PIN").type_text(text);
+            h.run_steps(2);
+            assert_eq!(h.state().code, code);
+            assert_eq!(h.get_by_label("Pair").accesskit_node().is_disabled(), !ready);
+        }
+        h.state().session.lock().unwrap().pairing = None;
+        h.run_steps(2);
+        assert!(h.query_by_label("PIN").is_none() && h.state().code.is_empty());
+    }
+
     #[test]
     fn codec_buttons() {
         let mut h = harness(Lang::En);
@@ -1164,12 +1374,28 @@ mod tests {
             }
         };
         run(&mut h, Duration::from_secs(seconds));
+        // WIFICAM_CODE_FILE=code.txt — ждать в этом файле код сопряжения с экрана телефона
+        if let Ok(file) = std::env::var("WIFICAM_CODE_FILE") {
+            let end = Instant::now() + Duration::from_secs(110);
+            while Instant::now() < end && !h.state().session.lock().unwrap().streaming {
+                let asked = matches!(h.state().session.lock().unwrap().pairing, Some(Pairing::Code { .. }));
+                if let (true, Ok(code)) = (asked, std::fs::read_to_string(&file)) {
+                    std::fs::remove_file(&file).unwrap();
+                    h.state().session.lock().unwrap().enter_code(code.trim());
+                }
+                run(&mut h, Duration::from_millis(200));
+            }
+            run(&mut h, Duration::from_secs(3));
+        }
         // WIFICAM_CLICK="Настройки,Оверлеи" — нажать кнопки перед снимком
         for label in std::env::var("WIFICAM_CLICK").unwrap_or_default().split(',').filter(|l| !l.is_empty()) {
-            h.get_by_label(label).click();
+            // у кнопки записи в надписи идёт время
+            if label == "Стоп" { h.get_by_label_contains(label) } else { h.get_by_label(label) }.click();
             run(&mut h, Duration::from_millis(500));
         }
-        std::fs::write(std::env::var("WIFICAM_SHOT").unwrap(), h.render().unwrap().into_raw()).unwrap();
+        if let Ok(shot) = std::env::var("WIFICAM_SHOT") {
+            std::fs::write(shot, h.render().unwrap().into_raw()).unwrap();
+        }
         let s = h.state().session.lock().unwrap();
         assert!(s.streaming && !s.has_pending());
         println!("{} {:?} {} fps", s.active_codec.label(), s.pipeline.frames.size(), s.stats.fps);

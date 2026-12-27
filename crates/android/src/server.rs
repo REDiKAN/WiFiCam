@@ -5,13 +5,15 @@ use crate::encoder::{EncoderInfo, Packet};
 use crate::service;
 use crate::sound::{self, Sound};
 use socket2::{SockRef, TcpKeepalive};
-use std::io::{self, BufReader};
+use std::collections::{HashSet, VecDeque};
+use std::io::{self, BufRead, BufReader};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use wificam_core::lang::Lang;
+use wificam_core::pairing::{self, Access, Auth, Keys, Prompt};
 use wificam_core::proto::*;
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -19,6 +21,12 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 /// Старые версии для ПК не знают об отключении с телефона и переподключаются каждые секунду-две.
 /// Им отказывают, пока они не прекратят попытки хотя бы на это время.
 const QUIET: Duration = Duration::from_secs(6);
+/// Сколько не показывать новый код после нескольких неверных.
+const PAIRING_LOCK: Duration = Duration::from_secs(30);
+const GATE_POLL: Duration = Duration::from_millis(300);
+/// Больше команд ещё не проверенный ПК прислать не может.
+const MAX_EARLY: usize = 16;
+const MAX_AUTH_LEN: usize = 16_384;
 const DISCOVERY_POLL: Duration = Duration::from_millis(500);
 
 /// Что показать на экране телефона.
@@ -31,6 +39,10 @@ pub struct UiState {
     pub error: Option<String>,
     /// Камера выключена по просьбе компьютера.
     pub paused: bool,
+    /// Вопрос о новом компьютере.
+    pub prompt: Option<Prompt>,
+    /// Есть сопряжённые компьютеры.
+    pub paired: bool,
 }
 
 pub struct Config {
@@ -39,6 +51,9 @@ pub struct Config {
     pub sdk: i32,
     pub lang: Lang,
     pub encoders: Vec<EncoderInfo>,
+    pub keys: Keys,
+    /// Видно ли окно приложения.
+    pub visible: fn() -> bool,
     /// Текущий поворот экрана в градусах.
     pub display_degrees: Box<dyn Fn() -> i32 + Send + Sync>,
     pub on_state: Box<dyn Fn(UiState) + Send + Sync>,
@@ -52,6 +67,10 @@ struct Shared {
     connection: Mutex<Option<Arc<Connection>>>,
     /// Отключённый кнопкой старый ПК и время его последней попытки.
     refused: Mutex<Option<(IpAddr, Instant)>>,
+    /// Старые ПК, которые пользователь разрешил; до выключения камеры.
+    allowed: Mutex<HashSet<IpAddr>>,
+    decision: Mutex<Option<bool>>,
+    pairing_locked: Mutex<Option<Instant>>,
 }
 
 pub struct Server {
@@ -73,14 +92,28 @@ impl Server {
             current: Mutex::new(None),
             connection: Mutex::new(None),
             refused: Mutex::new(None),
+            allowed: Mutex::default(),
+            decision: Mutex::default(),
+            pairing_locked: Mutex::default(),
         });
-        (shared.config.on_state)(UiState::default());
+        shared.show(None);
         let (a, b) = (shared.clone(), shared.clone());
         let threads = vec![
             thread::Builder::new().name("discovery".into()).spawn(move || discovery_loop(&a, &udp))?,
             thread::Builder::new().name("server".into()).spawn(move || accept_loop(&b, &accept))?,
         ];
         Ok(Self { shared, listener, threads })
+    }
+
+    /// Кнопка под вопросом о новом компьютере.
+    pub fn answer(&self, allow: bool) {
+        *self.shared.decision.lock().unwrap() = Some(allow);
+    }
+
+    pub fn forget_computers(&self) {
+        self.shared.config.keys.forget_all();
+        self.shared.allowed.lock().unwrap().clear();
+        self.shared.show(None);
     }
 
     /// Отключает ПК по просьбе пользователя телефона. Не ждёт сети: вызывается из потока интерфейса.
@@ -113,6 +146,51 @@ impl Drop for Server {
 }
 
 impl Shared {
+    /// Экран, пока никто не подключён.
+    fn show(&self, prompt: Option<Prompt>) {
+        (self.config.on_state)(UiState {
+            prompt,
+            paired: !self.config.keys.is_empty(),
+            ..UiState::default()
+        });
+    }
+
+    /// Пускает сопряжённые ПК, остальным нужно согласие пользователя. Возвращает команды, которые ПК
+    /// прислал, не дожидаясь ответа.
+    fn authorize(
+        &self,
+        reader: &mut BufReader<TcpStream>,
+        hello: &Hello,
+        ip: IpAddr,
+    ) -> io::Result<VecDeque<Vec<u8>>> {
+        if hello.pairing == 0 && self.allowed.lock().unwrap().contains(&ip) {
+            return Ok(VecDeque::new());
+        }
+        *self.decision.lock().unwrap() = None;
+        let mut gate = Gate { shared: self, reader, early: VecDeque::new() };
+        let c = &self.config;
+        let free = self.pairing_locked.lock().unwrap().is_none_or(|t| t.elapsed() >= PAIRING_LOCK);
+        let access = pairing::guard(&mut gate, &c.keys, &c.id, hello, &ip.to_string(), free)?;
+        log::info!("{ip}: {access:?}");
+        match access {
+            Access::Granted if hello.pairing == 0 => {
+                self.allowed.lock().unwrap().insert(ip);
+            }
+            Access::Granted => {}
+            Access::Refused | Access::TooManyAttempts => {
+                if access == Access::TooManyAttempts {
+                    *self.pairing_locked.lock().unwrap() = Some(Instant::now());
+                }
+                if hello.pairing == 0 {
+                    // иначе старая версия сразу переподключится и спросит снова
+                    *self.refused.lock().unwrap() = Some((ip, Instant::now()));
+                }
+                return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "not allowed"));
+            }
+        }
+        Ok(gate.early)
+    }
+
     /// Продолжает ли этот ПК сам переподключаться после отключения кнопкой.
     fn refuses(&self, ip: IpAddr) -> bool {
         let mut refused = self.refused.lock().unwrap();
@@ -127,6 +205,52 @@ impl Shared {
 
     fn running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
+    }
+}
+
+/// Соединение с ПК, которому ещё не разрешили доступ.
+struct Gate<'a> {
+    shared: &'a Shared,
+    reader: &'a mut BufReader<TcpStream>,
+    early: VecDeque<Vec<u8>>,
+}
+
+impl pairing::Host for Gate<'_> {
+    fn receive(&mut self) -> io::Result<Option<Auth>> {
+        self.reader.get_ref().set_read_timeout(Some(GATE_POLL))?;
+        // до прихода первого байта ничего не читаем, чтобы тайм-аут не разрезал сообщение
+        match self.reader.fill_buf() {
+            Ok([]) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                return Ok(None)
+            }
+            Err(e) => return Err(e),
+        }
+        self.reader.get_ref().set_read_timeout(Some(HELLO_TIMEOUT))?;
+        let (kind, payload) = read_message(self.reader, MAX_AUTH_LEN)?;
+        match kind {
+            MSG_AUTH => return Ok(serde_json::from_slice(&payload).ok()),
+            MSG_CONTROL if self.early.len() < MAX_EARLY => self.early.push_back(payload),
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    fn send(&mut self, auth: &Auth) -> io::Result<()> {
+        write_message(&mut self.reader.get_ref(), MSG_AUTH, &[&to_json(auth)])
+    }
+
+    fn visible(&self) -> bool {
+        (self.shared.config.visible)()
+    }
+
+    fn show(&mut self, prompt: Option<Prompt>) {
+        self.shared.show(prompt);
+    }
+
+    fn decision(&mut self) -> Option<bool> {
+        self.shared.decision.lock().unwrap().take()
     }
 }
 
@@ -158,7 +282,7 @@ fn accept_loop(shared: &Arc<Shared>, listener: &TcpListener) {
                 }
                 *shared.current.lock().unwrap() = None;
                 *shared.connection.lock().unwrap() = None;
-                (shared.config.on_state)(UiState::default());
+                shared.show(None);
             }
             Err(e) if shared.running() => {
                 log::warn!("accept: {e}");
@@ -188,12 +312,13 @@ fn serve(shared: &Arc<Shared>, stream: TcpStream, ip: IpAddr) -> io::Result<()> 
     if kind != MSG_HELLO {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "HELLO expected"));
     }
-    stream.set_read_timeout(None)?;
     let mut hello: Hello = serde_json::from_slice::<Hello>(&payload)?.sanitized();
     log::info!("{hello:?}");
     if !hello.phone_disconnect && shared.refuses(ip) {
         return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "disconnected by the user"));
     }
+    let mut early = shared.authorize(&mut reader, &hello, ip)?;
+    stream.set_read_timeout(None)?;
 
     let conn = Arc::new(Connection {
         shared: shared.clone(),
@@ -222,7 +347,10 @@ fn serve(shared: &Arc<Shared>, stream: TcpStream, ip: IpAddr) -> io::Result<()> 
     let mut side = hello.camera;
     let mut camera = Some(start(side, &hello));
     loop {
-        let (kind, payload) = read_message(&mut reader, MAX_CONTROL_LEN)?;
+        let (kind, payload) = match early.pop_front() {
+            Some(payload) => (MSG_CONTROL, payload),
+            None => read_message(&mut reader, MAX_CONTROL_LEN)?,
+        };
         if kind != MSG_CONTROL {
             continue;
         }
@@ -261,6 +389,10 @@ fn serve(shared: &Arc<Shared>, stream: TcpStream, ip: IpAddr) -> io::Result<()> 
             Control::FocusAt { x, y } => Command::Focus(x, y),
             Control::ResetFocus => Command::ResetFocus,
             Control::SetExposure { ev } => Command::Exposure(ev),
+            Control::SetWhiteBalance { mode } => Command::WhiteBalance(mode),
+            Control::SetExposureLock { locked } => Command::ExposureLock(locked),
+            Control::SetFocusLock { locked } => Command::FocusLock(locked),
+            Control::SetStabilization { enabled } => Command::Stabilization(enabled),
             Control::SetBitrate { bitrate } => {
                 hello.bitrate = bitrate.clamp(BITRATE_RANGE.0, BITRATE_RANGE.1);
                 Command::Bitrate(hello.bitrate as i32)
@@ -324,6 +456,8 @@ impl Connection {
                 _ => None,
             },
             paused: view.paused,
+            prompt: None,
+            paired: true,
         });
     }
 }
@@ -383,6 +517,11 @@ fn status(s: &State) -> Status {
         exposure_min: Some(s.exposure_range.0),
         exposure_max: Some(s.exposure_range.1),
         exposure_step: Some(s.exposure_step),
+        white_balance: Some(s.white_balance),
+        white_balances: Some(s.white_balances.clone()),
+        exposure_lock: s.exposure_lock,
+        focus_lock: s.focus_lock,
+        stabilization: s.stabilization,
         codec: Some(s.codec),
         codecs: Some(s.codecs.clone()),
         bitrate: Some(s.bitrate as u32),

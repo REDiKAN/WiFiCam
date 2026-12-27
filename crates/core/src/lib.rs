@@ -5,5 +5,6 @@ pub mod convert;
 pub mod geometry;
 pub mod lang;
 pub mod overlay;
+pub mod pairing;
 pub mod proto;
 pub mod shm;

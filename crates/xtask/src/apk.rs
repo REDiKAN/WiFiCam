@@ -58,6 +58,14 @@ pub fn run(args: &[String]) -> Result<()> {
         files.push((format!("lib/{}/{LIB}", abi.name), build_lib(abi, &toolchain, release)?));
     }
 
+    let resources = work.join("resources.zip");
+    exec(
+        Command::new(tools.join(exe("aapt2")))
+            .args(["compile", "--dir"])
+            .arg(root().join("crates/android/res"))
+            .arg("-o")
+            .arg(&resources),
+    )?;
     let version = env!("CARGO_PKG_VERSION");
     let mut link = Command::new(tools.join(exe("aapt2")));
     link.arg("link")
@@ -70,7 +78,8 @@ pub fn run(args: &[String]) -> Result<()> {
         .args(["--min-sdk-version", &MIN_SDK.to_string()])
         .args(["--target-sdk-version", &TARGET_SDK.to_string()])
         .args(["--version-code", &version_code(version)?.to_string()])
-        .args(["--version-name", version]);
+        .args(["--version-name", version])
+        .arg(&resources);
     if !release {
         link.arg("--debug-mode");
     }

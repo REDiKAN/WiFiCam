@@ -10,8 +10,10 @@ mod engine;
 mod hotkey;
 mod instance;
 mod log;
+mod mkv;
 mod overlay;
 mod pipeline;
+mod recorder;
 mod saver;
 mod session;
 mod settings;
@@ -21,6 +23,7 @@ mod stats;
 mod tools;
 mod tray;
 mod update;
+mod usb;
 mod vcam;
 
 use discovery::Phone;
@@ -123,7 +126,9 @@ fn main() -> ExitCode {
         }
         visible = true;
     }
-    engine.session.lock().unwrap().flush();
+    let mut session = engine.session.lock().unwrap();
+    session.flush();
+    session.pipeline.recorder.finish();
     result
 }
 

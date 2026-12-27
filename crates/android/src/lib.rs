@@ -12,11 +12,12 @@ mod sound;
 
 use android_activity::input::{InputEvent, MotionAction};
 use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
-use screen::{Area, Color, Line, Screen};
+use screen::{Area, Button, Color, Line, Screen};
 use server::{Config, Server, UiState};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 use wificam_core::lang::Lang;
+use wificam_core::pairing::{Keys, Prompt};
 use wificam_core::proto::CameraSide;
 
 const WHITE: Color = [0xFF; 3];
@@ -27,6 +28,8 @@ const YELLOW: Color = [0xF0, 0xB4, 0x3C];
 const GREEN: Color = [0x3F, 0xD1, 0x8A];
 const RED: Color = [0xFF, 0x6B, 0x6B];
 const BUTTON: Color = [0xB3, 0x3A, 0x3A];
+const ALLOW: Color = [0x2F, 0x66, 0xDB];
+const QUIET_BUTTON: Color = [0x2E, 0x36, 0x46];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Permission {
@@ -45,9 +48,9 @@ struct App {
     visible: bool,
     network_error: Option<String>,
     drawn: Option<UiState>,
-    /// Где на экране кнопка «Отключить компьютер» и начато ли на ней касание.
-    button: Option<Area>,
-    pressed: bool,
+    /// Где на экране кнопки и на какой из них начато касание.
+    buttons: Vec<(Button, Area)>,
+    pressed: Option<Button>,
     /// Адрес в сети Wi-Fi: его вводят на компьютере, если поиск не сработал.
     address: Option<Ipv4Addr>,
 }
@@ -66,8 +69,8 @@ fn android_main(app: AndroidApp) {
         visible: false,
         network_error: None,
         drawn: None,
-        button: None,
-        pressed: false,
+        buttons: Vec::new(),
+        pressed: None,
         address: None,
         app: app.clone(),
     };
@@ -122,22 +125,28 @@ impl App {
 
     /// Очередь ввода нужно вычитывать, иначе система сочтёт приложение зависшим.
     fn drain_input(&mut self) {
-        let button = self.button;
+        let buttons = self.buttons.clone();
         let hit = |x: f32, y: f32| {
-            button.is_some_and(|[left, top, right, bottom]| {
-                (left..right).contains(&x) && (top..bottom).contains(&y)
-            })
+            let inside =
+                |[left, top, right, bottom]: Area| (left..right).contains(&x) && (top..bottom).contains(&y);
+            buttons.iter().find(|(_, area)| inside(*area)).map(|(b, _)| *b)
         };
         let pressed = &mut self.pressed;
         if let Ok(mut events) = self.app.input_events_iter() {
             while events.next(|e| match e {
                 InputEvent::MotionEvent(m) => {
                     let p = m.pointer_at_index(0);
-                    let inside = hit(p.x(), p.y());
+                    let target = hit(p.x(), p.y());
                     match m.action() {
-                        MotionAction::Down => *pressed = inside,
-                        MotionAction::Up if std::mem::take(pressed) && inside => service::disconnect_pc(),
-                        MotionAction::Cancel | MotionAction::PointerDown => *pressed = false,
+                        MotionAction::Down => *pressed = target,
+                        MotionAction::Up => match pressed.take().filter(|b| target == Some(*b)) {
+                            Some(Button::Disconnect) => service::disconnect_pc(),
+                            Some(Button::Allow) => service::answer(true),
+                            Some(Button::Deny) => service::answer(false),
+                            Some(Button::Forget) => service::forget_computers(),
+                            None => {}
+                        },
+                        MotionAction::Cancel | MotionAction::PointerDown => *pressed = None,
                         _ => {}
                     }
                     InputStatus::Handled
@@ -184,6 +193,8 @@ impl App {
             sdk: AndroidApp::sdk_version(),
             lang: self.lang,
             encoders: java::encoders(&self.app),
+            keys: Keys::load(self.app.internal_data_path().map(|d| d.join("pairing.json"))),
+            visible: service::visible,
             display_degrees: Box::new(service::display_degrees),
             on_state: Box::new(service::set_state),
         };
@@ -212,9 +223,9 @@ impl App {
         let ui = service::state();
         self.address = wifi_address();
         let scale = self.app.config().density().unwrap_or(160) as f32 / 160.0;
-        self.button = self.screen.draw(&window, scale, &self.lines(&ui)).unwrap_or_else(|e| {
+        self.buttons = self.screen.draw(&window, scale, &self.lines(&ui)).unwrap_or_else(|e| {
             log::warn!("draw: {e}");
-            None
+            Vec::new()
         });
         self.drawn = Some(ui);
     }
@@ -228,10 +239,48 @@ impl App {
             color,
             gap,
             bold,
-            button: false,
+            button: None,
         };
+        let button = |b, text: &str, color| Line { button: Some(b), ..line(text, 16.0, color, 16.0, true) };
+        if let (Permission::Granted, Some(prompt)) = (self.permission, &ui.prompt) {
+            let deny = button(Button::Deny, l.pick("Отказать", "Deny"), QUIET_BUTTON);
+            return match prompt {
+                Prompt::Code { pc, code } => vec![
+                    line(l.pick("Код для компьютера", "Code for the computer"), 24.0, WHITE, 0.0, true),
+                    line(&format!("{} {}", &code[..3], &code[3..]), 56.0, GREEN, 12.0, true),
+                    line(pc, 16.0, TEXT, 12.0, false),
+                    line(
+                        l.pick(
+                            "Введите код в WiFiCam на компьютере. Если подключаетесь не вы — нажмите «Отказать».",
+                            "Enter the code in WiFiCam on the computer. If this is not you, press Deny.",
+                        ),
+                        13.0,
+                        HINT,
+                        12.0,
+                        false,
+                    ),
+                    deny,
+                ],
+                Prompt::Allow { pc } => vec![
+                    line(l.pick("Разрешить подключение?", "Allow the connection?"), 24.0, WHITE, 0.0, true),
+                    line(pc, 16.0, TEXT, 12.0, false),
+                    line(
+                        l.pick(
+                            "На этом компьютере старая версия WiFiCam без кода. Он увидит камеру телефона.",
+                            "This computer runs an old WiFiCam without codes. It will see the phone's camera.",
+                        ),
+                        13.0,
+                        HINT,
+                        12.0,
+                        false,
+                    ),
+                    button(Button::Allow, l.pick("Разрешить", "Allow"), ALLOW),
+                    deny,
+                ],
+            };
+        }
         let connected = ui.pc.is_some();
-        vec![
+        let mut lines = vec![
             line("WiFiCam", 34.0, WHITE, 0.0, true),
             line(
                 l.pick("Камера телефона для компьютера по Wi-Fi", "Your phone as a Wi-Fi webcam"),
@@ -245,7 +294,7 @@ impl App {
             // подключённому телефону подсказка о подключении не нужна
             if connected {
                 let text = l.pick("Отключить компьютер", "Disconnect the computer");
-                Line { button: true, ..line(text, 16.0, BUTTON, 20.0, true) }
+                button(Button::Disconnect, text, BUTTON)
             } else {
                 line(
                     l.pick(
@@ -268,7 +317,12 @@ impl App {
                 if connected { 20.0 } else { 8.0 },
                 false,
             ),
-        ]
+        ];
+        if !connected && ui.paired {
+            let text = l.pick("Забыть компьютеры", "Forget computers");
+            lines.push(button(Button::Forget, text, QUIET_BUTTON));
+        }
+        lines
     }
 
     fn describe(&self, ui: &UiState) -> (String, Color, String) {

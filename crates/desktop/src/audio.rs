@@ -105,6 +105,10 @@ impl Audio {
         }
     }
 
+    pub fn muted(&self) -> bool {
+        self.state.lock().unwrap().muted
+    }
+
     pub fn on_config(&self, session: u64, payload: &[u8]) -> Result<(), String> {
         let mut s = self.state.lock().unwrap();
         if s.session != session {

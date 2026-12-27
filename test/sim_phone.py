@@ -11,6 +11,7 @@
   - По команде set_camera перезапускает поток с другой камеры.
   - По команде set_audio шлёт тон 440 Гц в AAC, по команде set_paused останавливает видео и звук.
   - --battery, --temp, --thermal и --recover-sec проверяют «Экономию батареи», --limit-kbit — медленный Wi-Fi.
+  - Сопряжения не требует, как телефоны версий до 2.0.
   - --v14 ведёт себя как приложение версии 1.4 (без полей codec, codecs, bitrate и sizes).
 
 Использование:  python sim_phone.py [--name "SimPhone (тест)"] [--id sim-phone]
@@ -31,6 +32,13 @@ VIDEO_PORT = 45891
 DISCOVER_REQUEST = b"WIFICAM_DISCOVER_V1"
 MSG_HELLO, MSG_CONTROL, MSG_STATUS, MSG_VIDEO, MSG_CONFIG, MSG_ERROR = 0x01, 0x02, 0x03, 0x10, 0x11, 0x7F
 MSG_AUDIO, MSG_AUDIO_CONFIG = 0x12, 0x13
+# команда -> (поле STATUS, поле команды)
+LOOK_COMMANDS = {
+    "set_white_balance": ("whiteBalance", "mode"),
+    "set_exposure_lock": ("exposureLock", "locked"),
+    "set_focus_lock": ("focusLock", "locked"),
+    "set_stabilization": ("stabilization", "enabled"),
+}
 
 
 def log(*a):
@@ -354,6 +362,8 @@ class SimConnection:
         self.exposure_min = -2.0
         self.exposure_max = 2.0
         self.exposure_step = 0.1
+        # поля STATUS версии 2.0, которые меняются командами
+        self.look = {"whiteBalance": "auto", "exposureLock": False, "focusLock": False, "stabilization": False}
 
     def send(self, t, payload):
         data = pack_frame(t, payload)
@@ -387,6 +397,8 @@ class SimConnection:
             "exposureMax": self.exposure_max if streaming else 0.0,
             "exposureStep": self.exposure_step if streaming else 0.0,
         }
+        if streaming and not a.v14:
+            obj.update(self.look, whiteBalances=["auto", "incandescent", "fluorescent", "daylight", "cloudy"])
         if error:
             obj["error"] = error
         if a.v14:
@@ -520,6 +532,11 @@ class SimConnection:
                         ev = max(self.exposure_min, min(self.exposure_max, ev))
                         self.exposure = round(round(ev / self.exposure_step) * self.exposure_step, 3)
                         log(f"команда: экспозиция -> {self.exposure:+.1f} EV")
+                        self.send_streaming()
+                    elif name in LOOK_COMMANDS:
+                        field, value = LOOK_COMMANDS[name]
+                        self.look[field] = cmd.get(value)
+                        log(f"команда: {field} -> {self.look[field]}")
                         self.send_streaming()
         except OSError:
             pass
