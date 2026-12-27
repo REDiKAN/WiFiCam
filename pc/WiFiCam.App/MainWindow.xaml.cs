@@ -71,7 +71,7 @@ public partial class MainWindow : Window
         Log.Write($"APP START res={_settings.Resolution} defaultCam={_settings.DefaultCamera} last={_targetId} want={_wantConnected}");
 
         _pipeline.Mirror = _settings.MirrorFor(_selectedCamera);
-        _pipeline.Rotation = 0;
+        InitRotationUi();
 
         _previewBitmap = new WriteableBitmap(PreviewWidth, PreviewHeight, 96, 96, PixelFormats.Bgra32, null);
         PreviewImage.Source = _previewBitmap;
@@ -319,7 +319,7 @@ public partial class MainWindow : Window
 
         if (!string.IsNullOrEmpty(st.Camera)) _activeCamera = st.Camera!;
         if (!string.IsNullOrEmpty(st.Error)) _lastError = st.Error;
-        if (st.Rotation == 0 || st.Rotation == 180) _pipeline.Rotation = st.Rotation;
+        if (st.Rotation == 0 || st.Rotation == 180) _pipeline.PhoneRotation = st.Rotation;
 
         if (st.State == "streaming")
         {

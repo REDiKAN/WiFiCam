@@ -1,8 +1,8 @@
 namespace WiFiCam.Services;
 
 /// <summary>
-/// Конвейер видео: декодирование H.264 → NV12 (зеркало/поворот 180°) → разделяемая память
-/// для виртуальной камеры + превью для окна.
+/// Конвейер видео: декодирование H.264 → NV12 (поворот 0/90/180/270°, зеркало, портретная
+/// вставка в 16:9) → разделяемая память для виртуальной камеры + превью для окна.
 /// </summary>
 public sealed unsafe class VideoPipeline : IDisposable
 {
@@ -12,13 +12,15 @@ public sealed unsafe class VideoPipeline : IDisposable
     private readonly object _frameLock = new();
 
     private byte[] _nv12 = new byte[1920 * 1080 * 3 / 2];
+    private byte[] _rot = new byte[1920 * 1080 * 3 / 2]; // промежуточный кадр для поворота 90/270
     private int _width;
     private int _height;
     private bool _hasFrame;
     private long _frameId;
 
     private volatile bool _mirror = true;
-    private volatile int _rotation;
+    private volatile int _phoneRotation;
+    private volatile int _userRotation;
 
     private int _fpsCounter;
     private long _fpsWindowStart = Environment.TickCount64;
@@ -40,12 +42,22 @@ public sealed unsafe class VideoPipeline : IDisposable
         set => _mirror = value;
     }
 
-    /// <summary>Ориентация от телефона: 0 или 180 градусов.</summary>
-    public int Rotation
+    /// <summary>Собственная ориентация кадра от телефона: 0 или 180 градусов (из STATUS).</summary>
+    public int PhoneRotation
     {
-        get => _rotation;
-        set => _rotation = value == 180 ? 180 : 0;
+        get => _phoneRotation;
+        set => _phoneRotation = value == 180 ? 180 : 0;
     }
+
+    /// <summary>Пользовательский поворот на ПК: 0, 90, 180 или 270 градусов (по часовой стрелке).</summary>
+    public int UserRotation
+    {
+        get => _userRotation;
+        set => _userRotation = value == 90 ? 90 : value == 180 ? 180 : value == 270 ? 270 : 0;
+    }
+
+    /// <summary>Итоговый поворот: (PhoneRotation + UserRotation) % 360.</summary>
+    public int Rotation => (_phoneRotation + _userRotation) % 360;
 
     public bool HasFrame { get { lock (_frameLock) return _hasFrame; } }
     public int Width { get { lock (_frameLock) return _width; } }
@@ -82,15 +94,23 @@ public sealed unsafe class VideoPipeline : IDisposable
         int len = w * h * 3 / 2;
         lock (_frameLock)
         {
-            if (_nv12.Length < len) _nv12 = new byte[len];
+            if (_nv12.Length < len)
+            {
+                _nv12 = new byte[len];
+                _rot = new byte[len];
+            }
+            else if (_rot.Length < len)
+            {
+                _rot = new byte[len];
+            }
 
-            bool flipV = _rotation == 180;
-            bool flipH = _mirror ^ flipV;
+            int rotation = Rotation;
+            bool mirror = _mirror;
 
             if (format == 0)
-                Nv12Converter.FromYuv420p(y, u, v, ys, us, vs, w, h, _nv12, flipH, flipV);
+                Nv12Converter.ComposeYuv420ToNv12(y, u, v, ys, us, vs, w, h, _nv12, rotation, mirror, _rot);
             else
-                Nv12Converter.FromNv12(y, ys, w, h, _nv12, flipH, flipV);
+                Nv12Converter.ComposeNv12(y, ys, w, h, _nv12, rotation, mirror, _rot);
 
             _width = w;
             _height = h;

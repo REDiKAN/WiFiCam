@@ -234,6 +234,34 @@
 
                 <Border Style="{StaticResource Card}">
                     <StackPanel>
+                        <TextBlock Text="ПОВОРОТ И ОРИЕНТАЦИЯ" Style="{StaticResource SectionTitle}"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="6"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="6"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="6"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <ToggleButton x:Name="BtnRot0" Grid.Column="0" Content="0°" Tag="0"
+                                          Style="{StaticResource PillToggle}" Click="BtnRotation_Click"/>
+                            <ToggleButton x:Name="BtnRot90" Grid.Column="2" Content="90°" Tag="90"
+                                          Style="{StaticResource PillToggle}" Click="BtnRotation_Click"/>
+                            <ToggleButton x:Name="BtnRot180" Grid.Column="4" Content="180°" Tag="180"
+                                          Style="{StaticResource PillToggle}" Click="BtnRotation_Click"/>
+                            <ToggleButton x:Name="BtnRot270" Grid.Column="6" Content="270°" Tag="270"
+                                          Style="{StaticResource PillToggle}" Click="BtnRotation_Click"/>
+                        </Grid>
+                        <ToggleButton x:Name="BtnPortrait" Content="Портретный режим"
+                                      Style="{StaticResource PillToggle}" Margin="0,8,0,0"
+                                      Click="BtnPortrait_Click"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
                         <TextBlock Text="НАСТРОЙКИ" Style="{StaticResource SectionTitle}"/>
                         <TextBlock Text="Разрешение" Foreground="#B9C3D3" FontSize="12" Margin="0,0,0,6"/>
                         <Grid>
