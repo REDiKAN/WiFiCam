@@ -89,6 +89,9 @@ public partial class MainWindow : Window
         _initializing = false;
         UpdateCameraButtons();
         InitZoom();
+        InitStats();
+        InitTray();
+        InitShutter();
         BtnMirror.IsChecked = _pipeline.Mirror;
         Housekeeping();
 
@@ -154,6 +157,7 @@ public partial class MainWindow : Window
         TryAutoConnect();
         RefreshStatus();
         UpdateButtons();
+        UpdateStatsUi();
     }
 
     private void SyncPhones()
@@ -246,9 +250,11 @@ public partial class MainWindow : Window
         _activeCamera = _selectedCamera;
         _helloCamera = _selectedCamera;
 
-        var (w, h, bitrate) = _settings.GetVideoParams();
-        var hello = new HelloConfig(w, h, 30, bitrate, _selectedCamera);
-        Log.Write($"StartConnect {phone.Name} {phone.Ip}:{phone.Port} hello={w}x{h}@{30} cam={_selectedCamera} bitrate={bitrate}");
+        var (w, h, fps, bitrate) = _settings.GetVideoParams();
+        var hello = new HelloConfig(w, h, fps, bitrate, _selectedCamera, _settings.Codec);
+        ResetStreamStats(bitrate, fps);
+        _streamingSinceUtc = DateTime.MaxValue;
+        Log.Write($"StartConnect {phone.Name} {phone.Ip}:{phone.Port} hello={w}x{h}@{fps} cam={_selectedCamera} codec={_settings.Codec} bitrate={bitrate} adaptive={_settings.AdaptiveBitrate}");
         var client = new StreamClient(_pipeline);
         _client = client;
 
@@ -327,6 +333,7 @@ public partial class MainWindow : Window
 
         if (st.State == "streaming")
         {
+            if (!_streaming) _streamingSinceUtc = DateTime.UtcNow;
             _streaming = true;
             _lastError = null;
         }
@@ -478,6 +485,8 @@ public partial class MainWindow : Window
         bool canClick = _wantConnected || PhonesList.SelectedItem is PhoneDevice;
         if (ConnectBtn.IsEnabled != canClick) ConnectBtn.IsEnabled = canClick;
         if (PhonesList.IsEnabled == _wantConnected) PhonesList.IsEnabled = !_wantConnected;
+        bool hasFrame = _pipeline.HasFrame;
+        if (BtnSnapshot.IsEnabled != hasFrame) BtnSnapshot.IsEnabled = hasFrame;
         UpdateTorchButton();
         UpdateFocusExposureButtons();
     }
@@ -490,8 +499,14 @@ public partial class MainWindow : Window
 
     private void ApplySettingsToUi()
     {
-        BtnRes1080.IsChecked = _settings.Resolution != "720p";
+        BtnRes1080.IsChecked = _settings.Resolution == "1080p";
         BtnRes720.IsChecked = _settings.Resolution == "720p";
+        BtnRes720p60.IsChecked = _settings.Resolution == "720p60";
+        BtnCodecH264.IsChecked = _settings.Codec != "hevc";
+        BtnCodecHevc.IsChecked = _settings.Codec == "hevc";
+        AdaptiveCheck.IsChecked = _settings.AdaptiveBitrate;
+        TrayCheck.IsChecked = _settings.MinimizeToTray;
+        AutoStartCheck.IsChecked = _settings.StartWithWindows;
         BtnDefFront.IsChecked = _settings.DefaultCamera != "back";
         BtnDefBack.IsChecked = _settings.DefaultCamera == "back";
         MirrorFrontCheck.IsChecked = _settings.MirrorFront;
@@ -595,6 +610,27 @@ public partial class MainWindow : Window
 
     private void BtnRes1080_Click(object sender, RoutedEventArgs e) => SetResolution("1080p");
     private void BtnRes720_Click(object sender, RoutedEventArgs e) => SetResolution("720p");
+    private void BtnRes720p60_Click(object sender, RoutedEventArgs e) => SetResolution("720p60");
+
+    private void BtnCodecH264_Click(object sender, RoutedEventArgs e) => SetCodec("h264");
+    private void BtnCodecHevc_Click(object sender, RoutedEventArgs e) => SetCodec("hevc");
+
+    private void SetCodec(string codec)
+    {
+        Log.Write($"SetCodec {codec} (was {_settings.Codec}) want={_wantConnected}");
+        if (_settings.Codec != codec)
+        {
+            _settings.Codec = codec;
+            _settingsService.Save(_settings);
+            if (_wantConnected)
+            {
+                ApplySettingsToUi();
+                ReconnectNow();
+                return;
+            }
+        }
+        ApplySettingsToUi();
+    }
 
     private void SetResolution(string resolution)
     {
@@ -640,11 +676,21 @@ public partial class MainWindow : Window
 
     private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        // Закрытие окна при включённой настройке — сворачиваем в трей (приложение продолжает работать).
+        if (!_exiting && _settings.MinimizeToTray)
+        {
+            e.Cancel = true;
+            HideToTray();
+            return;
+        }
+
         Log.Write("APP CLOSING");
         _closing = true;
         try { _timer.Stop(); } catch { }
         try { _discovery.Dispose(); } catch { }
         CloseClientQuietly();
+        UninitShutter();
         try { _pipeline.Dispose(); } catch { }
+        UninitTray();
     }
 }

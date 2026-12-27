@@ -222,6 +222,7 @@ class StreamServer(
         private var reqHeight = 1080
         private var reqFps = 30
         private var reqBitrate = 6_000_000
+        private var reqCodec = "h264"
         private val pcAddress: String = socket.inetAddress?.hostAddress ?: "ПК"
 
         fun run() {
@@ -241,6 +242,7 @@ class StreamServer(
             reqHeight = if (reqWidth == 1280) 720 else 1080
             reqFps = json.optInt("fps", 30).coerceIn(15, 60)
             reqBitrate = json.optInt("bitrate", 6_000_000).coerceIn(1_000_000, 20_000_000)
+            reqCodec = if (json.optString("codec") == "hevc") "hevc" else "h264"
 
             updateState { UiState(connected = true, pcName = pcAddress, camera = selectedCamera, streaming = false) }
             startPipeline(resetZoom = true) // новое подключение — зум 1×
@@ -266,6 +268,11 @@ class StreamServer(
                                 if (!z.isNaN() && z.isFinite()) {
                                     encoder?.setZoom(z)
                                 }
+                            }
+
+                            "set_bitrate" -> {
+                                val b = cmd.optInt("bitrate", 0)
+                                if (b in 500_000..20_000_000) encoder?.setBitrate(b)
                             }
 
                             "set_torch" -> applyTorch(cmd.optBoolean("enabled", false))
@@ -427,7 +434,7 @@ class StreamServer(
             })
 
             encoder = enc
-            enc.start(selectedCamera, reqWidth, reqHeight, reqFps, reqBitrate, displayRotationDegrees(), zoom)
+            enc.start(selectedCamera, reqWidth, reqHeight, reqFps, reqBitrate, displayRotationDegrees(), zoom, reqCodec)
         }
 
         /** Обработка CONTROL set_torch: применяем только если пайплайн активен и вспышка есть. */

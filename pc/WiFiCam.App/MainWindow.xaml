@@ -1,7 +1,7 @@
 <Window x:Class="WiFiCam.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="WiFiCam" Height="840" Width="1320" MinHeight="720" MinWidth="1180"
+        Title="WiFiCam" Height="890" Width="1320" MinHeight="720" MinWidth="1180"
         WindowStartupLocation="CenterScreen"
         Background="#0E1117" Foreground="#E8ECF2"
         FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True"
@@ -92,6 +92,40 @@
             </Setter>
         </Style>
 
+        <Style x:Key="PillButton" TargetType="Button">
+            <Setter Property="Foreground" Value="#DCE3EE"/>
+            <Setter Property="Background" Value="#1E2430"/>
+            <Setter Property="BorderBrush" Value="#2E3646"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="8,8"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#262E3D"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2B4F8F"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#4C8DFF"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="PhonesListStyle" TargetType="ListBox">
             <Setter Property="Background" Value="#0E131B"/>
             <Setter Property="BorderBrush" Value="#2A3242"/>
@@ -155,31 +189,49 @@
             <ColumnDefinition Width="600"/>
         </Grid.ColumnDefinitions>
 
-        <!-- Превью -->
-        <Border x:Name="PreviewBorder" Grid.Column="0" Background="#04060A" BorderBrush="{StaticResource CardBorder}"
-                BorderThickness="1" CornerRadius="12" ClipToBounds="True"
-                ToolTip="Клик — фокус, двойной клик — сброс; колесо мыши — зум"
-                MouseLeftButtonDown="PreviewBorder_MouseLeftButtonDown"
-                PreviewMouseWheel="Preview_MouseWheel">
-            <Grid>
-                <Image x:Name="PreviewImage" Stretch="Uniform"
-                       RenderOptions.BitmapScalingMode="HighQuality"/>
-                <TextBlock x:Name="NoSignalText" Text="Нет сигнала" Foreground="#4E5A6E" FontSize="20"
-                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="12"
-                        Background="#B8000000" CornerRadius="13" Padding="11,6">
-                    <StackPanel Orientation="Horizontal">
-                        <Ellipse x:Name="StatusDot" Width="9" Height="9" Fill="#8A94A6"
-                                 VerticalAlignment="Center" Margin="0,0,7,0"/>
-                        <TextBlock x:Name="StatusOverlayText" Text="Отключено" FontSize="12"/>
-                    </StackPanel>
-                </Border>
-                <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="12"
-                        Background="#B8000000" CornerRadius="13" Padding="11,6">
-                    <TextBlock x:Name="StreamInfoText" Text="—" FontSize="12"/>
-                </Border>
-            </Grid>
-        </Border>
+        <!-- Превью + панель статистики -->
+        <Grid Grid.Column="0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Border x:Name="PreviewBorder" Grid.Row="0" Background="#04060A" BorderBrush="{StaticResource CardBorder}"
+                    BorderThickness="1" CornerRadius="12" ClipToBounds="True"
+                    ToolTip="Клик — фокус, двойной клик — сброс; колесо мыши — зум"
+                    MouseLeftButtonDown="PreviewBorder_MouseLeftButtonDown"
+                    PreviewMouseWheel="Preview_MouseWheel">
+                <Grid>
+                    <Image x:Name="PreviewImage" Stretch="Uniform"
+                           RenderOptions.BitmapScalingMode="HighQuality"/>
+                    <TextBlock x:Name="NoSignalText" Text="Нет сигнала" Foreground="#4E5A6E" FontSize="20"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="12"
+                            Background="#B8000000" CornerRadius="13" Padding="11,6">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse x:Name="StatusDot" Width="9" Height="9" Fill="#8A94A6"
+                                     VerticalAlignment="Center" Margin="0,0,7,0"/>
+                            <TextBlock x:Name="StatusOverlayText" Text="Отключено" FontSize="12"/>
+                        </StackPanel>
+                    </Border>
+                    <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="12"
+                            Background="#B8000000" CornerRadius="13" Padding="11,6">
+                        <TextBlock x:Name="StreamInfoText" Text="—" FontSize="12"/>
+                    </Border>
+                    <Border x:Name="ShutterOverlay" HorizontalAlignment="Center" VerticalAlignment="Center"
+                            Background="#D0000000" CornerRadius="12" Padding="22,12" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="Шторка включена" FontSize="18" FontWeight="SemiBold" Foreground="#F0B43C"/>
+                            <TextBlock Text="  ·  Ctrl+Alt+S" FontSize="13" Foreground="#B9C3D3" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </Border>
+            <Border Grid.Row="1" Background="{StaticResource CardBg}" BorderBrush="{StaticResource CardBorder}"
+                    BorderThickness="1" CornerRadius="10" Padding="12,7" Margin="0,10,0,0">
+                <TextBlock x:Name="StatsText" Text="Статистика появится при подключении"
+                           Foreground="#B9C3D3" FontSize="12" TextTrimming="CharacterEllipsis"/>
+            </Border>
+        </Grid>
 
         <!-- Панель управления -->
         <ScrollViewer Grid.Column="1" Margin="16,0,0,0" VerticalScrollBarVisibility="Auto"
@@ -251,6 +303,19 @@
                                                   ToolTip="Вспышка телефона (только основная камера)"
                                                   Style="{StaticResource PillToggle}"
                                                   IsEnabled="False" Click="BtnTorch_Click"/>
+                                </Grid>
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ToggleButton x:Name="BtnShutter" Grid.Column="0" Content="Шторка"
+                                                  ToolTip="Приватная шторка: чёрный кадр в виртуальную камеру (Ctrl+Alt+S)"
+                                                  Style="{StaticResource PillToggle}" Click="BtnShutter_Click"/>
+                                    <Button x:Name="BtnSnapshot" Grid.Column="2" Content="Снимок в буфер"
+                                            ToolTip="Скопировать текущий кадр в буфер обмена"
+                                            Style="{StaticResource PillButton}" Click="BtnSnapshot_Click"/>
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -359,16 +424,37 @@
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="6"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
                                     <ToggleButton x:Name="BtnRes1080" Grid.Column="0" Content="1080p"
-                                                  ToolTip="1920×1080, 30 к/с" Style="{StaticResource PillToggle}"
-                                                  Click="BtnRes1080_Click"/>
+                                                  ToolTip="1920×1080, 30 к/с" Padding="4,8"
+                                                  Style="{StaticResource PillToggle}" Click="BtnRes1080_Click"/>
                                     <ToggleButton x:Name="BtnRes720" Grid.Column="2" Content="720p"
-                                                  ToolTip="1280×720, 30 к/с" Style="{StaticResource PillToggle}"
-                                                  Click="BtnRes720_Click"/>
+                                                  ToolTip="1280×720, 30 к/с" Padding="4,8"
+                                                  Style="{StaticResource PillToggle}" Click="BtnRes720_Click"/>
+                                    <ToggleButton x:Name="BtnRes720p60" Grid.Column="4" Content="720p60"
+                                                  ToolTip="1280×720, 60 к/с" Padding="4,8"
+                                                  Style="{StaticResource PillToggle}" Click="BtnRes720p60_Click"/>
                                 </Grid>
+                                <TextBlock Text="Кодек" Foreground="#B9C3D3" FontSize="12" Margin="0,10,0,6"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ToggleButton x:Name="BtnCodecH264" Grid.Column="0" Content="H.264"
+                                                  ToolTip="Совместимость со всеми устройствами"
+                                                  Style="{StaticResource PillToggle}" Click="BtnCodecH264_Click"/>
+                                    <ToggleButton x:Name="BtnCodecHevc" Grid.Column="2" Content="H.265 (HEVC)"
+                                                  ToolTip="Меньше трафика при том же качестве (если телефон поддерживает)"
+                                                  Style="{StaticResource PillToggle}" Click="BtnCodecHevc_Click"/>
+                                </Grid>
+                                <CheckBox x:Name="AdaptiveCheck" Content="Адаптивный битрейт под Wi-Fi"
+                                          Style="{StaticResource DarkCheck}" Margin="0,10,0,0" Click="AdaptiveCheck_Click"/>
                                 <TextBlock Text="Камера при запуске" Foreground="#B9C3D3" FontSize="12"
                                            Margin="0,10,0,6"/>
                                 <Grid>
@@ -390,6 +476,10 @@
                                     <CheckBox x:Name="MirrorBackCheck" Content="Основная"
                                               Style="{StaticResource DarkCheck}" Click="MirrorDefault_Click"/>
                                 </StackPanel>
+                                <CheckBox x:Name="TrayCheck" Content="Сворачивать в трей при закрытии окна"
+                                          Style="{StaticResource DarkCheck}" Margin="0,10,0,0" Click="TrayCheck_Click"/>
+                                <CheckBox x:Name="AutoStartCheck" Content="Автозапуск с Windows (свёрнутым в трей)"
+                                          Style="{StaticResource DarkCheck}" Margin="0,8,0,0" Click="AutoStartCheck_Click"/>
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -403,7 +493,7 @@
 
                 <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
                            LineHeight="16" Margin="2,0,2,8"
-                           Text="В Discord: Настройки пользователя → Голос и видео → Камера → «WiFiCam Virtual Camera»."/>
+                           Text="В Discord: Настройки пользователя → Голос и видео → Камера → «WiFiCam Virtual Camera». Шторка: Ctrl+Alt+S."/>
             </StackPanel>
         </ScrollViewer>
     </Grid>

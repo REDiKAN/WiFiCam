@@ -62,7 +62,7 @@ static const VCamFormat kFormats[] = {
     {1920, 1080, kPixNv12}, {1280, 720, kPixNv12},
 };
 static const int kFormatCount = (int)(sizeof(kFormats) / sizeof(kFormats[0]));
-static const REFERENCE_TIME kFrameDuration = 333333; // 30 к/с в единицах 100 нс
+static const REFERENCE_TIME kFrameDuration = 166667; // 60 к/с в единицах 100 нс (источник 30 к/с повторяется)
 
 static int FormatBytes(int w, int h, int format) {
     return format == kPixYuy2 ? w * h * 2 : w * h * 3 / 2;
@@ -1017,7 +1017,7 @@ STDMETHODIMP CVCPin::GetStreamCaps(int iIndex, AM_MEDIA_TYPE** ppmt, BYTE* pSCC)
     caps->OutputGranularityY = 1;
     caps->MinFrameInterval = kFrameDuration;
     caps->MaxFrameInterval = kFrameDuration;
-    const long long bytesPerSec = (long long)FormatBytes(f.width, f.height, f.format) * 30;
+    const long long bytesPerSec = (long long)FormatBytes(f.width, f.height, f.format) * 60;
     caps->MinBitsPerSecond = (LONG)(bytesPerSec * 8 / 2);
     caps->MaxBitsPerSecond = (LONG)(bytesPerSec * 8 * 2);
     return S_OK;
@@ -1111,8 +1111,8 @@ DWORD CVCPin::DeliverLoop() {
         }
         mediaTime += kFrameDuration;
 
-        // Выдерживаем 30 к/с; ожидание прерывается событием остановки.
-        nextTick += (DWORD)(kFrameDuration / 10000); // 33 мс
+        // Выдерживаем 60 к/с (16 мс); ожидание прерывается событием остановки.
+        nextTick += (DWORD)(kFrameDuration / 10000); // 16 мс
         DWORD now = GetTickCount();
         LONG waitMs = (LONG)(nextTick - now);
         if (waitMs < 0) {

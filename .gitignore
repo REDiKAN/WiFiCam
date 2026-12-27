@@ -24,7 +24,11 @@ test/*.png
 test/*.h264
 test/*.log
 
+# Python
+__pycache__/
+
 # IDE
 .vs/
 .idea/
 *.user
+test/*.h265

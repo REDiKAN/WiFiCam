@@ -1,12 +1,14 @@
 namespace WiFiCam.Services;
 
 /// <summary>
-/// Конвейер видео: декодирование H.264 → NV12 (поворот 0/90/180/270°, зеркало, портретная
+/// Конвейер видео: декодирование H.264/H.265 (HEVC) → NV12 (поворот 0/90/180/270°, зеркало, портретная
 /// вставка в 16:9) → разделяемая память для виртуальной камеры + превью для окна.
+/// Шторка (Shutter) подменяет кадр чёрным, не прерывая поток.
 /// </summary>
 public sealed unsafe class VideoPipeline : IDisposable
 {
-    private readonly H264Decoder _decoder;
+    private H264Decoder? _decoder;
+    private volatile string _codec = "h264"; // фактический кодек текущего потока ("h264" | "hevc")
     private readonly SharedFrameWriter _writer;
     private readonly H264Decoder.DecodedFrameHandler _handler;
     private readonly object _frameLock = new();
@@ -19,6 +21,7 @@ public sealed unsafe class VideoPipeline : IDisposable
     private long _frameId;
 
     private volatile bool _mirror = true;
+    private volatile bool _shutter;
     private volatile int _phoneRotation;
     private volatile int _userRotation;
 
@@ -31,7 +34,7 @@ public sealed unsafe class VideoPipeline : IDisposable
     public VideoPipeline()
     {
         _handler = OnDecodedFrame;
-        _decoder = new H264Decoder();
+        _decoder = new H264Decoder("h264");
         _writer = new SharedFrameWriter();
     }
 
@@ -40,6 +43,13 @@ public sealed unsafe class VideoPipeline : IDisposable
     {
         get => _mirror;
         set => _mirror = value;
+    }
+
+    /// <summary>Приватная шторка: чёрный кадр в виртуальную камеру и превью (поток не прерывается).</summary>
+    public bool Shutter
+    {
+        get => _shutter;
+        set => _shutter = value;
     }
 
     /// <summary>Собственная ориентация кадра от телефона: 0 или 180 градусов (из STATUS).</summary>
@@ -64,13 +74,55 @@ public sealed unsafe class VideoPipeline : IDisposable
     public int Height { get { lock (_frameLock) return _height; } }
     public long FrameId => Interlocked.Read(ref _frameId);
     public int Fps => Volatile.Read(ref _fps);
+    public string Codec => _codec;
     public string LastError { get; private set; } = "";
+
+    /// <summary>Кодек определяется по первому NAL в CONFIG: H.265 VPS/SPS/PPS (32/33/34) или H.264 SPS/PPS (7/8).</summary>
+    private static string DetectCodec(byte[] data, int offset, int count, string fallback)
+    {
+        int end = offset + count - 4;
+        for (int i = offset; i <= end; i++)
+        {
+            if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1)
+            {
+                int off = i + 3;
+                if (off >= offset + count) break;
+                byte b = data[off];
+                if ((b & 0x80) == 0)
+                {
+                    int hevcType = (b >> 1) & 0x3F;
+                    if (hevcType == 32 || hevcType == 33 || hevcType == 34) return "hevc";
+                }
+                int h264Type = b & 0x1F;
+                if (h264Type == 7 || h264Type == 8) return "h264";
+                break;
+            }
+        }
+        return fallback;
+    }
+
+    private void EnsureDecoder(string codec)
+    {
+        if (_decoder != null && _codec == codec) return;
+        try { _decoder?.Dispose(); } catch { }
+        _decoder = new H264Decoder(codec);
+        _codec = codec;
+    }
 
     public void OnCodecConfig(byte[] data)
     {
         if (_disposed) return;
-        _decoder.Reset();
-        _decoder.Decode(data, 0, data.Length, false, _handler);
+        try
+        {
+            string detected = DetectCodec(data, 0, data.Length, _codec);
+            EnsureDecoder(detected);
+            _decoder!.Reset();
+            _decoder.Decode(data, 0, data.Length, false, _handler);
+        }
+        catch (Exception ex)
+        {
+            LastError = ex.Message;
+        }
     }
 
     public void OnVideoPacket(bool keyframe, byte[] data, int offset, int count)
@@ -78,7 +130,21 @@ public sealed unsafe class VideoPipeline : IDisposable
         if (_disposed) return;
         try
         {
-            _decoder.Decode(data, offset, count, keyframe, _handler);
+            if (_decoder == null)
+            {
+                EnsureDecoder("h264");
+            }
+            else if (_codec != "h264" && _codec != "hevc")
+            {
+                EnsureDecoder("h264");
+            }
+            // Если CONFIG почему-то не пришёл, а в пакете виден HEVC-заголовок ключевого кадра — переключаем декодер.
+            if (keyframe && count > 4)
+            {
+                string detected = DetectCodec(data, offset, count, _codec);
+                if (detected != _codec) EnsureDecoder(detected);
+            }
+            _decoder!.Decode(data, offset, count, keyframe, _handler);
         }
         catch (Exception ex)
         {
@@ -104,13 +170,22 @@ public sealed unsafe class VideoPipeline : IDisposable
                 _rot = new byte[len];
             }
 
-            int rotation = Rotation;
-            bool mirror = _mirror;
-
-            if (format == 0)
-                Nv12Converter.ComposeYuv420ToNv12(y, u, v, ys, us, vs, w, h, _nv12, rotation, mirror, _rot);
+            if (_shutter)
+            {
+                // Шторка: чёрный NV12 (ограниченный диапазон: Y=16, UV=128) вместо изображения.
+                Array.Fill(_nv12, (byte)16, 0, w * h);
+                Array.Fill(_nv12, (byte)128, w * h, w * h / 2);
+            }
             else
-                Nv12Converter.ComposeNv12(y, ys, w, h, _nv12, rotation, mirror, _rot);
+            {
+                int rotation = Rotation;
+                bool mirror = _mirror;
+
+                if (format == 0)
+                    Nv12Converter.ComposeYuv420ToNv12(y, u, v, ys, us, vs, w, h, _nv12, rotation, mirror, _rot);
+                else
+                    Nv12Converter.ComposeNv12(y, ys, w, h, _nv12, rotation, mirror, _rot);
+            }
 
             _width = w;
             _height = h;
@@ -143,6 +218,28 @@ public sealed unsafe class VideoPipeline : IDisposable
         }
     }
 
+    /// <summary>Снимок последнего кадра (как он виден в превью: с зеркалом/поворотом/шторкой) в BGRA32.</summary>
+    public bool TryGetSnapshot(out byte[] bgra, out int width, out int height)
+    {
+        lock (_frameLock)
+        {
+            if (!_hasFrame || _width <= 0 || _height <= 0)
+            {
+                bgra = Array.Empty<byte>();
+                width = 0;
+                height = 0;
+                return false;
+            }
+            width = _width;
+            height = _height;
+            bgra = new byte[width * height * 4];
+            fixed (byte* src = _nv12)
+            fixed (byte* dst = bgra)
+                Nv12Converter.ToBgraScaled(src, width, height, dst, width * 4, width, height);
+            return true;
+        }
+    }
+
     /// <summary>Сбрасывает признаки наличия кадра (поток остановлен).</summary>
     public void ResetFrame()
     {
@@ -170,6 +267,7 @@ public sealed unsafe class VideoPipeline : IDisposable
         if (_disposed) return;
         _disposed = true;
         _writer.Dispose();
-        _decoder.Dispose();
+        try { _decoder?.Dispose(); } catch { }
+        _decoder = null;
     }
 }

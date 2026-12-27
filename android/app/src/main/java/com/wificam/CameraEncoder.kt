@@ -14,8 +14,10 @@ import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.MeteringRectangle
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
@@ -124,6 +126,7 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
     private var reqFps = 30
     private var reqBitrate = 6_000_000
     private var reqDegrees = 0
+    private var reqCodec = "h264" // "h264" | "hevc" (при отсутствии HEVC-кодировщика — откат на H.264)
 
     // --- Фокус/экспозиция ---
     private var activeArray: Rect? = null
@@ -152,9 +155,25 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
 
     fun start(
         camera: String, reqWidth: Int, reqHeight: Int, fps: Int, bitrate: Int, displayRotationDegrees: Int,
-        zoom: Double = 1.0
+        zoom: Double = 1.0, codec: String = "h264"
     ) {
-        handler.post { startInternal(camera, reqWidth, reqHeight, fps, bitrate, displayRotationDegrees, zoom, null) }
+        handler.post { startInternal(camera, reqWidth, reqHeight, fps, bitrate, displayRotationDegrees, zoom, null, codec) }
+    }
+
+    /** Меняет целевой битрейт кодировщика на лету (адаптивный битрейт). */
+    fun setBitrate(bitrate: Int) {
+        if (bitrate <= 0) return
+        handler.post {
+            try {
+                val c = codec ?: return@post
+                val params = Bundle()
+                params.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, bitrate)
+                params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+                c.setParameters(params)
+            } catch (_: Exception) {
+                // некоторые кодировщики не поддерживают смену битрейта на лету — игнорируем
+            }
+        }
     }
 
     /**
@@ -468,7 +487,7 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
     /** Перезапуск пайплайна на указанном объективе (STATUS starting → новый CONFIG → streaming). */
     private fun restartOnLens(lens: Lens) {
         callbacks.onRestarting(zoomValue, zoomMinValue, zoomMaxValue)
-        startInternal(reqCamera, reqWidth, reqHeight, reqFps, reqBitrate, reqDegrees, zoomValue, lens.id)
+        startInternal(reqCamera, reqWidth, reqHeight, reqFps, reqBitrate, reqDegrees, zoomValue, lens.id, reqCodec)
     }
 
     /** Объектив не открылся: запоминаем его и пробуем другой (обычно основной) с тем же зумом. */
@@ -485,14 +504,14 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
             failStart("Ошибка запуска камеры: ${reason ?: "неизвестная ошибка"}")
             return
         }
-        startInternal(reqCamera, reqWidth, reqHeight, reqFps, reqBitrate, reqDegrees, zoomValue, fallback.id)
+        startInternal(reqCamera, reqWidth, reqHeight, reqFps, reqBitrate, reqDegrees, zoomValue, fallback.id, reqCodec)
     }
 
     // ------------------------------------------------------------------ запуск камеры
 
     private fun startInternal(
         camera: String, reqWidth: Int, reqHeight: Int, fps: Int, bitrate: Int, displayDegrees: Int,
-        zoom: Double, forcedLensId: String?
+        zoom: Double, forcedLensId: String?, codecName: String
     ) {
         stopInternal()
         val gen = ++generation
@@ -503,6 +522,7 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
             this.reqFps = fps
             this.reqBitrate = bitrate
             this.reqDegrees = displayDegrees
+            this.reqCodec = codecName
 
             val wantFront = camera != "back"
 
@@ -563,7 +583,20 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
             val w = chosen.first
             val h = chosen.second
 
-            val (c, s) = createEncoder(w, h, fps, bitrate)
+            // Кодек: HEVC (H.265), если запрошен и есть 8-битный Main-кодировщик; иначе откат на H.264.
+            var codecUsed = if (codecName == "hevc" && hevcEncoderAvailable()) "hevc" else "h264"
+            val encoded = try {
+                createEncoder(w, h, fps, bitrate, codecUsed)
+            } catch (e: Exception) {
+                if (codecUsed == "hevc") {
+                    codecUsed = "h264"
+                    createEncoder(w, h, fps, bitrate, codecUsed)
+                } else {
+                    throw e
+                }
+            }
+            val (c, s) = encoded
+            if (codecUsed != codecName) Log.w(TAG, "Кодек $codecName недоступен — используется $codecUsed")
             codec = c
             surface = s
 
@@ -982,12 +1015,35 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
 
     // ------------------------------------------------------- кодировщик и вывод
 
-    /** Создаёт H.264-кодировщик с входным Surface; при отказе из-за KEY_LOW_LATENCY пробует без него. */
-    private fun createEncoder(width: Int, height: Int, fps: Int, bitrate: Int): Pair<MediaCodec, Surface> {
+    /** Есть ли аппаратный 8-битный HEVC (Main) кодировщик. Main10 на ПК не декодируется — не используем. */
+    private fun hevcEncoderAvailable(): Boolean {
+        return try {
+            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+            for (info in list.codecInfos) {
+                if (!info.isEncoder) continue
+                if (!info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true) }) continue
+                val caps = try {
+                    info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_HEVC)
+                } catch (_: Exception) {
+                    continue
+                }
+                if (caps.profileLevels.any { it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain }) return true
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Создаёт H.264/HEVC-кодировщик с входным Surface; при отказе из-за KEY_LOW_LATENCY пробует без него. */
+    private fun createEncoder(
+        width: Int, height: Int, fps: Int, bitrate: Int, codecKind: String
+    ): Pair<MediaCodec, Surface> {
+        val mime = if (codecKind == "hevc") MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
         var lowLatency = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
         var lastError: Exception? = null
         for (attempt in 0..1) {
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            val format = MediaFormat.createVideoFormat(mime, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
@@ -1002,7 +1058,7 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
                     lowLatency = false
                 }
             }
-            val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val c = MediaCodec.createEncoderByType(mime)
             try {
                 c.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 return c to c.createInputSurface()
@@ -1013,7 +1069,7 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
                 lowLatency = false // повтор без KEY_LOW_LATENCY
             }
         }
-        throw IllegalStateException(lastError?.message ?: "кодировщик H.264 недоступен")
+        throw IllegalStateException(lastError?.message ?: "кодировщик $codecKind недоступен")
     }
 
     private fun outputLoop(gen: Int, c: MediaCodec) {
@@ -1096,9 +1152,11 @@ class CameraEncoder(private val context: Context, private val callbacks: Callbac
         } catch (_: Exception) {
             null
         } ?: return null
-        val target = fps.coerceIn(15, 30)
+        val target = fps.coerceIn(15, 60)
         ranges.firstOrNull { it.lower == target && it.upper == target }?.let { return it }
         ranges.filter { it.upper == target }.maxByOrNull { it.lower }?.let { return it }
+        // Если ровно 60 к/с нет — берём ближайший диапазон с верхней границей не выше целевой (обычно 30).
+        ranges.filter { it.upper <= target }.maxByOrNull { it.upper }?.let { return it }
         return ranges.minByOrNull { abs(it.upper - target) }
     }
 }

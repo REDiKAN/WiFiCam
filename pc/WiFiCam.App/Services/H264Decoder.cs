@@ -16,14 +16,16 @@ public sealed unsafe class H264Decoder : IDisposable
     private AVFrame* _frame;
     private bool _disposed;
 
-    public H264Decoder()
+    /// <param name="codecName">"h264" или "hevc" (H.265).</param>
+    public H264Decoder(string codecName = "h264")
     {
         ffmpeg.RootPath = AppContext.BaseDirectory;
         ffmpeg.av_log_set_level(ffmpeg.AV_LOG_ERROR);
 
-        var codec = ffmpeg.avcodec_find_decoder(AVCodecID.AV_CODEC_ID_H264);
+        var codecId = codecName == "hevc" ? AVCodecID.AV_CODEC_ID_HEVC : AVCodecID.AV_CODEC_ID_H264;
+        var codec = ffmpeg.avcodec_find_decoder(codecId);
         if (codec == null)
-            throw new InvalidOperationException("FFmpeg: декодер H.264 не найден");
+            throw new InvalidOperationException($"FFmpeg: декодер {codecName} не найден");
 
         _ctx = ffmpeg.avcodec_alloc_context3(codec);
         if (_ctx == null)

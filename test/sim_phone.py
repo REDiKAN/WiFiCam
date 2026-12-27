@@ -72,8 +72,9 @@ def normalize_nal(nal):
     return b"\x00\x00\x00\x01" + nal[i + 1:]
 
 
-def nal_type(nal):
-    return nal[4] & 0x1F if nal.startswith(b"\x00\x00\x00\x01") else nal[3] & 0x1F
+def nal_type(nal, hevc=False):
+    hdr = nal[4] if nal.startswith(b"\x00\x00\x00\x01") else nal[3]
+    return ((hdr >> 1) & 0x3F) if hevc else (hdr & 0x1F)
 
 
 class AnnexBParser:
@@ -98,15 +99,17 @@ class AnnexBParser:
 
 
 class StreamWorker(threading.Thread):
-    def __init__(self, conn, camera, width, height, fps, bitrate, ffmpeg):
+    def __init__(self, conn, camera, width, height, fps, bitrate, ffmpeg, codec="h264", actual_fps=0):
         super().__init__(daemon=True)
         self.conn = conn
         self.camera = camera
         self.width = width
         self.height = height
         self.fps = fps
+        self.actual_fps = actual_fps if actual_fps and actual_fps > 0 else fps  # тест: реальная частота кадров
         self.bitrate = bitrate
         self.ffmpeg = ffmpeg
+        self.codec = codec
         self.stop_evt = threading.Event()
         self.proc = None
 
@@ -127,15 +130,31 @@ class StreamWorker(threading.Thread):
 
     def run(self):
         source = "testsrc2" if self.camera == "front" else "testsrc"
-        cmd = [
-            self.ffmpeg, "-hide_banner", "-loglevel", "error", "-re",
-            "-f", "lavfi", "-i", f"{source}=size={self.width}x{self.height}:rate={self.fps}",
-            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-            "-profile:v", "baseline", "-pix_fmt", "yuv420p",
-            "-g", str(self.fps), "-keyint_min", str(self.fps), "-sc_threshold", "0",
-            "-b:v", str(self.bitrate), "-maxrate", str(self.bitrate), "-bufsize", str(self.bitrate),
-            "-x264-params", "aud=1:repeat-headers=1", "-f", "h264", "pipe:1",
-        ]
+        hevc = self.codec == "hevc"
+        keyint = max(1, self.actual_fps)
+        if hevc:
+            # H.265 (HEVC): AUD = 35, VPS/SPS/PPS = 32/33/34, ключевые кадры (IRAP) = 16..21
+            cmd = [
+                self.ffmpeg, "-hide_banner", "-loglevel", "error", "-re",
+                "-f", "lavfi", "-i", f"{source}=size={self.width}x{self.height}:rate={self.actual_fps}",
+                "-c:v", "libx265", "-preset", "ultrafast", "-tune", "zerolatency", "-pix_fmt", "yuv420p",
+                "-b:v", str(self.bitrate), "-maxrate", str(self.bitrate), "-bufsize", str(self.bitrate),
+                "-x265-params",
+                f"aud=1:repeat-headers=1:keyint={keyint}:min-keyint={keyint}:scenecut=0:bframes=0:log-level=error",
+                "-f", "hevc", "pipe:1",
+            ]
+            aud_type, cfg_types, key_types = 35, (32, 33, 34), (16, 17, 18, 19, 20, 21)
+        else:
+            cmd = [
+                self.ffmpeg, "-hide_banner", "-loglevel", "error", "-re",
+                "-f", "lavfi", "-i", f"{source}=size={self.width}x{self.height}:rate={self.actual_fps}",
+                "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+                "-profile:v", "baseline", "-pix_fmt", "yuv420p",
+                "-g", str(keyint), "-keyint_min", str(keyint), "-sc_threshold", "0",
+                "-b:v", str(self.bitrate), "-maxrate", str(self.bitrate), "-bufsize", str(self.bitrate),
+                "-x264-params", "aud=1:repeat-headers=1", "-f", "h264", "pipe:1",
+            ]
+            aud_type, cfg_types, key_types = 9, (7, 8), (5,)
         try:
             self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         except Exception as e:
@@ -143,7 +162,7 @@ class StreamWorker(threading.Thread):
             return
 
         parser = AnnexBParser()
-        sps = pps = None
+        cfg_parts = {}
         last_config = None
         streaming_sent = False
         au = []
@@ -154,20 +173,20 @@ class StreamWorker(threading.Thread):
             nonlocal last_config, streaming_sent, frame_idx
             if not au_nals:
                 return
-            has_idr = any(t == 5 for t, _ in au_nals)
-            data = b"".join(nal for t, nal in au_nals if t in (1, 5, 6))
-            if sps is not None and pps is not None:
-                cfg = sps + pps
+            has_idr = any(t in key_types for t, _ in au_nals)
+            data = b"".join(nal for t, nal in au_nals if t not in set(cfg_types) and t != aud_type)
+            if all(k in cfg_parts for k in cfg_types):
+                cfg = b"".join(cfg_parts[k] for k in cfg_types)
                 if cfg != last_config:
                     last_config = cfg
                     self.conn.send(MSG_CONFIG, cfg)
-                    log(f"[{self.camera}] CONFIG ({len(cfg)} байт)")
+                    log(f"[{self.camera}] CONFIG ({len(cfg)} байт, {self.codec})")
             if not data:
                 return
             if has_idr and not streaming_sent:
                 streaming_sent = True
                 self.conn.send_status("streaming", self.camera, self.width, self.height, 0)
-                log(f"[{self.camera}] поток пошёл: {self.width}x{self.height}@{self.fps}")
+                log(f"[{self.camera}] поток пошёл: {self.width}x{self.height}@{self.fps} ({self.codec})")
             pts = int((time.monotonic() - t0) * 1_000_000)
             payload = bytes([1 if has_idr else 0]) + struct.pack("<q", pts) + data
             self.conn.send(MSG_VIDEO, payload)
@@ -179,16 +198,14 @@ class StreamWorker(threading.Thread):
                 if not chunk:
                     break
                 for nal in parser.feed(chunk):
-                    t = nal_type(nal)
-                    if t == 9:  # AUD — начало нового access unit
+                    t = nal_type(nal, hevc)
+                    if t == aud_type:  # AUD — начало нового access unit
                         if au:
                             flush(au)
                         au = [(t, nal)]
                     else:
-                        if t == 7:
-                            sps = nal
-                        elif t == 8:
-                            pps = nal
+                        if t in cfg_types:
+                            cfg_parts[t] = nal
                         au.append((t, nal))
             if au:
                 flush(au)
@@ -216,6 +233,7 @@ class SimConnection:
         self.fps = args.fps
         self.bitrate = args.bitrate
         self.closed = False
+        self.codec = "h264"
         # Эмуляция возможностей камеры (зум, фонарик, фокус/экспозиция)
         self.zoom_cur = 1.0
         self.zoom_min = 0.5
@@ -264,7 +282,8 @@ class SimConnection:
 
     def start_worker(self):
         self.stop_worker()
-        w = StreamWorker(self, self.camera, self.width, self.height, self.fps, self.bitrate, self.args.ffmpeg)
+        w = StreamWorker(self, self.camera, self.width, self.height, self.fps, self.bitrate,
+                         self.args.ffmpeg, self.codec, getattr(self.args, "actual_fps", 0))
         self.worker = w
         w.start()
 
@@ -285,7 +304,8 @@ class SimConnection:
             self.height = 720 if self.width == 1280 else 1080
             self.fps = max(15, min(60, int(hello.get("fps", 30))))
             self.bitrate = int(hello.get("bitrate", 6_000_000))
-            log(f"HELLO: камера={self.camera}, {self.width}x{self.height}@{self.fps}, {self.bitrate // 1000} кбит/с (raw: {fr[1].decode('utf-8', 'replace')})")
+            self.codec = "hevc" if hello.get("codec") == "hevc" else "h264"
+            log(f"HELLO: камера={self.camera}, {self.width}x{self.height}@{self.fps}, {self.bitrate // 1000} кбит/с, кодек={self.codec}")
 
             self.send_status("starting", self.camera, 0, 0, 0)
             self.start_worker()
@@ -319,6 +339,12 @@ class SimConnection:
                         self.zoom_cur = max(self.zoom_min, min(self.zoom_max, z))
                         log(f"команда: зум -> {self.zoom_cur:.2f}x")
                         self.send_streaming()
+                    elif name == "set_bitrate":
+                        b = int(cmd.get("bitrate", 0))
+                        if b > 0:
+                            self.bitrate = b
+                            log(f"команда: битрейт -> {b // 1000} кбит/с")
+                            self.send_streaming()
                     elif name == "set_torch":
                         if self.camera == "back":
                             self.torch = bool(cmd.get("enabled", False))
@@ -358,6 +384,7 @@ def main():
     ap.add_argument("--width", type=int, default=1920)
     ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--fps", type=int, default=30)
+    ap.add_argument("--actual-fps", type=int, default=0, help="тест: реально генерировать N к/с (эмуляция просадки Wi-Fi)")
     ap.add_argument("--bitrate", type=int, default=6_000_000)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     default_ffmpeg = os.path.join(root, "third_party", "ffmpeg", "bin", "ffmpeg.exe")

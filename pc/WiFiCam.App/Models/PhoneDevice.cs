@@ -39,5 +39,5 @@ public sealed class StreamStatusDto
     public double? ZoomMax { get; set; }
 }
 
-/// <summary>Параметры, передаваемые телефону в HELLO.</summary>
-public sealed record HelloConfig(int Width, int Height, int Fps, int Bitrate, string Camera);
+/// <summary>Параметры, передаваемые телефону в HELLO. Codec: "h264" или "hevc".</summary>
+public sealed record HelloConfig(int Width, int Height, int Fps, int Bitrate, string Camera, string Codec = "h264");

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.IO;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -30,6 +31,15 @@ public sealed class StreamClient : IDisposable
     private volatile bool _running;
     private volatile bool _stopRequested;
 
+    // Статистика входящего потока (обновляется в потоке чтения, читается из UI).
+    private long _videoBytes;
+    private long _videoPackets;
+    private long _decodeUs; // EWMA времени декодирования/обработки кадра, мкс
+
+    public long VideoBytes => Interlocked.Read(ref _videoBytes);
+    public long VideoPackets => Interlocked.Read(ref _videoPackets);
+    public double ProcessMs => Volatile.Read(ref _decodeUs) / 1000.0;
+
     public event Action<StreamStatusDto>? PhoneStatus;
     public event Action<string>? ErrorReceived;
     public event Action<string>? Closed;
@@ -55,6 +65,9 @@ public sealed class StreamClient : IDisposable
 
             _tcp = tcp;
             _stream = tcp.GetStream();
+            Interlocked.Exchange(ref _videoBytes, 0);
+            Interlocked.Exchange(ref _videoPackets, 0);
+            Interlocked.Exchange(ref _decodeUs, 0);
             SendFrame(MsgHello, JsonSerializer.SerializeToUtf8Bytes(hello, HelloJsonOpts));
 
             _running = true;
@@ -157,6 +170,20 @@ public sealed class StreamClient : IDisposable
         }
     }
 
+    /// <summary>Адаптивный битрейт: новая целевая скорость видео (бит/с) для кодировщика телефона.</summary>
+    public void SendBitrate(int bitrate)
+    {
+        if (!_running) return;
+        try
+        {
+            SendFrame(MsgControl, JsonSerializer.SerializeToUtf8Bytes(new { cmd = "set_bitrate", bitrate }));
+        }
+        catch (Exception ex)
+        {
+            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+        }
+    }
+
     private void SendFrame(byte type, byte[] payload)
     {
         lock (_sendLock)
@@ -195,7 +222,13 @@ public sealed class StreamClient : IDisposable
                         if (len >= 9)
                         {
                             bool key = (payload[0] & 1) != 0;
+                            long t0 = Stopwatch.GetTimestamp();
                             _pipeline.OnVideoPacket(key, payload, 9, len - 9);
+                            double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+                            long prevUs = Interlocked.Read(ref _decodeUs);
+                            Interlocked.Exchange(ref _decodeUs, (long)(prevUs * 0.85 + ms * 1000.0 * 0.15));
+                            Interlocked.Add(ref _videoBytes, len);
+                            Interlocked.Increment(ref _videoPackets);
                         }
                         break;
 

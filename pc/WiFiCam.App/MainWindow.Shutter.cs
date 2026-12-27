@@ -1,0 +1,193 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using WiFiCam.Services;
+
+namespace WiFiCam;
+
+// Приватная шторка (чёрный кадр в виртуальную камеру), глобальная горячая клавиша Ctrl+Alt+S
+// и снимок текущего кадра в буфер обмена.
+public partial class MainWindow
+{
+    private const int WmHotkey = 0x0312;
+    private const int HotkeyId = 0x5743; // 'WC'
+    private const uint ModAlt = 0x0001;
+    private const uint ModControl = 0x0002;
+    private const uint ModShift = 0x0004;
+    private const uint ModNoRepeat = 0x4000;
+    private const uint VkS = 0x53;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    private IntPtr _hotkeyHwnd = IntPtr.Zero;
+    private bool _hotkeyRegistered;
+    private string _shutterHotkeyText = "Ctrl+Alt+S";
+    private DispatcherTimer? _snapshotFeedbackTimer;
+
+    /// <summary>Подготовка шторки и регистрация глобальной горячей клавиши после создания окна.</summary>
+    private void InitShutter()
+    {
+        UpdateShutterUi();
+        SourceInitialized += (_, _) =>
+        {
+            _hotkeyHwnd = new WindowInteropHelper(this).Handle;
+            var source = HwndSource.FromHwnd(_hotkeyHwnd);
+            source?.AddHook(WndProc);
+
+            // Основная комбинация Ctrl+Alt+S; если занята другой программой — пробуем Ctrl+Alt+Shift+S.
+            if (RegisterHotKey(_hotkeyHwnd, HotkeyId, ModControl | ModAlt | ModNoRepeat, VkS))
+            {
+                _hotkeyRegistered = true;
+                _shutterHotkeyText = "Ctrl+Alt+S";
+            }
+            else if (RegisterHotKey(_hotkeyHwnd, HotkeyId, ModControl | ModAlt | ModShift | ModNoRepeat, VkS))
+            {
+                _hotkeyRegistered = true;
+                _shutterHotkeyText = "Ctrl+Alt+Shift+S";
+            }
+            else
+            {
+                Log.Write("Hotkey Ctrl+Alt+S не зарегистрирована (занята другой программой)");
+            }
+            UpdateShutterUi();
+        };
+    }
+
+    private void UninitShutter()
+    {
+        if (_hotkeyRegistered && _hotkeyHwnd != IntPtr.Zero)
+        {
+            try { UnregisterHotKey(_hotkeyHwnd, HotkeyId); } catch { }
+            _hotkeyRegistered = false;
+        }
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WmHotkey && wParam.ToInt32() == HotkeyId)
+        {
+            ToggleShutter();
+            handled = true;
+        }
+        return IntPtr.Zero;
+    }
+
+    private void ToggleShutter()
+    {
+        SetShutter(!_pipeline.Shutter);
+    }
+
+    private void SetShutter(bool enabled)
+    {
+        _pipeline.Shutter = enabled;
+        Log.Write($"Shutter {(enabled ? "ON" : "OFF")}");
+        UpdateShutterUi();
+    }
+
+    private void BtnShutter_Click(object sender, RoutedEventArgs e)
+    {
+        SetShutter(BtnShutter.IsChecked == true);
+    }
+
+    /// <summary>Синхронизирует кнопку, оверлей на превью и пункт меню трея с состоянием шторки.</summary>
+    private void UpdateShutterUi()
+    {
+        if (BtnShutter == null) return;
+        bool on = _pipeline.Shutter;
+        if (BtnShutter.IsChecked != on) BtnShutter.IsChecked = on;
+
+        if (ShutterOverlay != null)
+        {
+            ShutterOverlay.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            if (on && ShutterOverlay.Child is StackPanel sp && sp.Children.Count > 1 &&
+                sp.Children[1] is TextBlock tb)
+            {
+                string hotkey = _hotkeyRegistered ? _shutterHotkeyText : "горячая клавиша занята";
+                string text = "  ·  " + hotkey;
+                if (tb.Text != text) tb.Text = text;
+            }
+        }
+
+        BtnShutter.ToolTip = _hotkeyRegistered
+            ? $"Приватная шторка: чёрный кадр в виртуальную камеру ({_shutterHotkeyText})"
+            : "Приватная шторка: чёрный кадр в виртуальную камеру";
+        UpdateTrayShutterItem();
+    }
+
+    // --------------------------------------------------------------- снимок кадра
+
+    private void BtnSnapshot_Click(object sender, RoutedEventArgs e)
+    {
+        TakeSnapshot();
+    }
+
+    /// <summary>Копирует текущий кадр (как в превью, с зеркалом/поворотом/шторкой) в буфер обмена.</summary>
+    private void TakeSnapshot()
+    {
+        if (!_pipeline.TryGetSnapshot(out byte[] bgra, out int w, out int h) || bgra.Length == 0)
+        {
+            ShowSnapshotFeedback("Нет кадра");
+            return;
+        }
+        try
+        {
+            var bmp = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, bgra, w * 4);
+            bmp.Freeze();
+            bool copied = false;
+            for (int attempt = 0; attempt < 5 && !copied; attempt++)
+            {
+                try
+                {
+                    System.Windows.Clipboard.SetImage(bmp);
+                    copied = true;
+                }
+                catch (COMException)
+                {
+                    Thread.Sleep(60); // буфер обмена занят другим приложением — пробуем ещё раз
+                }
+            }
+            if (copied)
+            {
+                Log.Write($"Snapshot {w}x{h} -> clipboard");
+                ShowSnapshotFeedback("Скопировано ✓");
+            }
+            else
+            {
+                ShowSnapshotFeedback("Буфер занят");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Snapshot error: " + ex.Message);
+            ShowSnapshotFeedback("Ошибка");
+        }
+    }
+
+    /// <summary>Кратковременная надпись на кнопке «Снимок в буфер».</summary>
+    private void ShowSnapshotFeedback(string buttonText)
+    {
+        if (BtnSnapshot == null) return;
+        BtnSnapshot.Content = buttonText;
+        var timer = _snapshotFeedbackTimer;
+        if (timer == null)
+        {
+            timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                if (BtnSnapshot != null) BtnSnapshot.Content = "Снимок в буфер";
+            };
+            _snapshotFeedbackTimer = timer;
+        }
+        timer.Stop();
+        timer.Start();
+    }
+}
