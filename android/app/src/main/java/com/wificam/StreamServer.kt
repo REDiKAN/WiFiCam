@@ -182,6 +182,29 @@ class StreamServer(
         private var reqBitrate = 6_000_000
         private val pcAddress: String = socket.inetAddress?.hostAddress ?: "ПК"
 
+        // Зум: текущее значение и границы (пишутся из потока камеры, читаются при отправке STATUS).
+        @Volatile
+        private var zoom = 1.0
+
+        @Volatile
+        private var zoomMin = 1.0
+
+        @Volatile
+        private var zoomMax = 8.0
+
+        // Параметры последнего запущенного потока — для STATUS при изменении зума без перезапуска.
+        @Volatile
+        private var statusCamera = "front"
+
+        @Volatile
+        private var statusWidth = 0
+
+        @Volatile
+        private var statusHeight = 0
+
+        @Volatile
+        private var statusRotation = 0
+
         fun run() {
             socket.tcpNoDelay = true
             socket.sendBufferSize = 1 shl 20
@@ -201,26 +224,48 @@ class StreamServer(
             reqBitrate = json.optInt("bitrate", 6_000_000).coerceIn(1_000_000, 20_000_000)
 
             updateState { UiState(connected = true, pcName = pcAddress, camera = selectedCamera, streaming = false) }
-            startPipeline()
+            startPipeline(resetZoom = true) // новое подключение — зум 1×
 
             while (!closed && running.get()) {
                 val frame = readFrame() ?: break
                 if (frame.first == MSG_CONTROL) {
                     try {
                         val cmd = JSONObject(String(frame.second, Charsets.UTF_8))
-                        if (cmd.optString("cmd") == "set_camera") {
-                            val cam = if (cmd.optString("camera") == "back") "back" else "front"
-                            if (cam != selectedCamera) {
-                                selectedCamera = cam
-                                updateState { it.copy(camera = selectedCamera, streaming = false) }
-                                startPipeline()
+                        when (cmd.optString("cmd")) {
+                            "set_camera" -> {
+                                val cam = if (cmd.optString("camera") == "back") "back" else "front"
+                                if (cam != selectedCamera) {
+                                    selectedCamera = cam
+                                    updateState { it.copy(camera = selectedCamera, streaming = false) }
+                                    // смена стороны камеры — зум сбрасывается на 1× после остановки старого пайплайна
+                                    startPipeline(resetZoom = true)
+                                }
                             }
+
+                            "set_zoom" -> {
+                                val z = cmd.optDouble("zoom", Double.NaN)
+                                if (!z.isNaN() && z.isFinite()) {
+                                    encoder?.setZoom(z)
+                                }
+                            }
+                            // неизвестные команды игнорируем
                         }
                     } catch (_: Exception) {
                         // некорректная команда
                     }
                 }
             }
+        }
+
+        /** Сброс зума на 1× (до того как энкодер сообщит реальные границы объективов). */
+        private fun resetZoomState() {
+            zoom = 1.0
+            zoomMin = 1.0
+            zoomMax = 8.0
+            statusCamera = selectedCamera
+            statusWidth = 0
+            statusHeight = 0
+            statusRotation = 0
         }
 
         fun shutdown() {
@@ -236,9 +281,12 @@ class StreamServer(
             try { socket.close() } catch (_: Exception) {}
         }
 
-        private fun startPipeline() {
+        private fun startPipeline(resetZoom: Boolean = false) {
             stopPipeline()
             if (closed) return
+            // Сброс зума делаем после остановки старого энкодера, чтобы его запоздавшие
+            // колбэки (onZoomChanged/onStarted) не перезаписали новые значения.
+            if (resetZoom) resetZoomState()
 
             sendStatus("starting", selectedCamera, 0, 0, 0)
 
@@ -260,8 +308,18 @@ class StreamServer(
                     send(MSG_VIDEO, payload)
                 }
 
-                override fun onStarted(camera: String, width: Int, height: Int, rotation: Int) {
+                override fun onStarted(
+                    camera: String, width: Int, height: Int, rotation: Int,
+                    zoom: Double, zoomMin: Double, zoomMax: Double
+                ) {
                     if (closed) return
+                    this@Connection.zoom = zoom
+                    this@Connection.zoomMin = zoomMin
+                    this@Connection.zoomMax = zoomMax
+                    statusCamera = camera
+                    statusWidth = width
+                    statusHeight = height
+                    statusRotation = rotation
                     sendStatus("streaming", camera, width, height, rotation)
                     updateState {
                         it.copy(
@@ -274,6 +332,23 @@ class StreamServer(
                     }
                 }
 
+                override fun onZoomChanged(zoom: Double, zoomMin: Double, zoomMax: Double) {
+                    if (closed) return
+                    this@Connection.zoom = zoom
+                    this@Connection.zoomMin = zoomMin
+                    this@Connection.zoomMax = zoomMax
+                    // поток не прерывается — state остаётся streaming, размеры/поворот прежние
+                    sendStatus("streaming", statusCamera, statusWidth, statusHeight, statusRotation)
+                }
+
+                override fun onRestarting(zoom: Double, zoomMin: Double, zoomMax: Double) {
+                    if (closed) return
+                    this@Connection.zoom = zoom
+                    this@Connection.zoomMin = zoomMin
+                    this@Connection.zoomMax = zoomMax
+                    sendStatus("starting", selectedCamera, 0, 0, 0)
+                }
+
                 override fun onError(message: String) {
                     if (closed) return
                     sendStatus("error", selectedCamera, 0, 0, 0, message)
@@ -282,7 +357,7 @@ class StreamServer(
             })
 
             encoder = enc
-            enc.start(selectedCamera, reqWidth, reqHeight, reqFps, reqBitrate, displayRotationDegrees())
+            enc.start(selectedCamera, reqWidth, reqHeight, reqFps, reqBitrate, displayRotationDegrees(), zoom)
         }
 
         private fun stopPipeline() {
@@ -323,9 +398,14 @@ class StreamServer(
                 .put("width", width)
                 .put("height", height)
                 .put("rotation", rotation)
+                .put("zoom", round2(zoom))
+                .put("zoomMin", round2(zoomMin))
+                .put("zoomMax", round2(zoomMax))
             if (error != null) json.put("error", error)
             send(MSG_STATUS, json.toString().toByteArray(Charsets.UTF_8))
         }
+
+        private fun round2(v: Double): Double = Math.round(v * 100.0) / 100.0
 
         private fun readFrame(): Pair<Int, ByteArray>? {
             val type = try { input.read() } catch (_: Exception) { -1 }

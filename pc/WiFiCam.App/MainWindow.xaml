@@ -157,7 +157,8 @@
 
         <!-- Превью -->
         <Border Grid.Column="0" Background="#04060A" BorderBrush="{StaticResource CardBorder}"
-                BorderThickness="1" CornerRadius="12" ClipToBounds="True">
+                BorderThickness="1" CornerRadius="12" ClipToBounds="True"
+                PreviewMouseWheel="Preview_MouseWheel">
             <Grid>
                 <Image x:Name="PreviewImage" Stretch="Uniform"
                        RenderOptions.BitmapScalingMode="HighQuality"/>
@@ -229,6 +230,43 @@
                         <ToggleButton x:Name="BtnMirror" Content="Зеркало (горизонтальное отражение)"
                                       Style="{StaticResource PillToggle}" Margin="0,8,0,0"
                                       Click="BtnMirror_Click"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource Card}">
+                    <StackPanel>
+                        <TextBlock Text="ЗУМ И ОБЪЕКТИВ" Style="{StaticResource SectionTitle}"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <ToggleButton x:Name="ZoomBtn05" Grid.Column="0" Content="0.5×" Tag="0.5"
+                                          Style="{StaticResource PillToggle}" Padding="6,8" Click="ZoomPreset_Click"/>
+                            <ToggleButton x:Name="ZoomBtn1" Grid.Column="2" Content="1×" Tag="1"
+                                          Style="{StaticResource PillToggle}" Padding="6,8" Click="ZoomPreset_Click"/>
+                            <ToggleButton x:Name="ZoomBtn2" Grid.Column="4" Content="2×" Tag="2"
+                                          Style="{StaticResource PillToggle}" Padding="6,8" Click="ZoomPreset_Click"/>
+                            <ToggleButton x:Name="ZoomBtn3" Grid.Column="6" Content="3×" Tag="3"
+                                          Style="{StaticResource PillToggle}" Padding="6,8" Click="ZoomPreset_Click"/>
+                        </Grid>
+                        <Grid Margin="0,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Slider x:Name="ZoomSlider" Grid.Column="0" Minimum="0.5" Maximum="8" Value="1"
+                                    SmallChange="0.1" LargeChange="0.5" VerticalAlignment="Center"
+                                    IsMoveToPointEnabled="True" ValueChanged="ZoomSlider_ValueChanged"/>
+                            <TextBlock x:Name="ZoomValueText" Grid.Column="1" Text="1.0×" MinWidth="46"
+                                       Margin="10,0,0,0" TextAlignment="Right" VerticalAlignment="Center"
+                                       Foreground="#DCE3EE" FontWeight="SemiBold"/>
+                        </Grid>
                     </StackPanel>
                 </Border>
 

@@ -84,6 +84,20 @@ public sealed class StreamClient : IDisposable
         }
     }
 
+    /// <summary>Команда телефону: зум относительно основного объектива 1× (0.5 — ультраширик, 2/3 — телевик или цифровой кроп).</summary>
+    public void SendZoom(double zoom)
+    {
+        if (!_running) return;
+        try
+        {
+            SendFrame(MsgControl, JsonSerializer.SerializeToUtf8Bytes(new { cmd = "set_zoom", zoom = Math.Round(zoom, 3) }));
+        }
+        catch (Exception ex)
+        {
+            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+        }
+    }
+
     private void SendFrame(byte type, byte[] payload)
     {
         lock (_sendLock)
