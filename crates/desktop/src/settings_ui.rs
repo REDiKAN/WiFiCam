@@ -3,19 +3,25 @@
 
 use crate::app::{
     bitrate_row, camera_label, caption, card, codec_row, hint, manual_rows, picture_card, primary,
-    rotation_card, slider, stabilization_row, toggles, warning,
+    rotation_card, slider, stabilization_row, toggles, warning, Preview,
 };
 use crate::audio::SILENCE_DB;
 use crate::engine::Engine;
 use crate::hotkey;
+use crate::microphone;
 use crate::overlay::{open_image, ClockMode, FrameMode, OverlaySettings};
+use crate::pipeline::FrameStore;
 use crate::session::{Link, Session};
 use crate::settings::{Language, SaverAction, Settings, Theme, LOW_BATTERY, OVERHEAT};
+use crate::shutter::{BackgroundMode, Screen, ShutterSettings};
 use crate::theme::colors;
 use crate::update::{self, PROJECT};
+use crate::voice::{Preset, SignalgramSettings};
 use eframe::egui::*;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use wificam_core::lang::Lang;
 use wificam_core::proto::{AudioSource, CameraSide, Thermal};
 
@@ -24,6 +30,8 @@ enum Tab {
     General,
     Camera,
     Overlays,
+    Shutter,
+    Signalgram,
     Battery,
     Sound,
     Themes,
@@ -35,6 +43,7 @@ enum Tab {
 enum Target {
     Frame,
     Watermark,
+    Shutter,
 }
 
 pub struct Page {
@@ -42,11 +51,43 @@ pub struct Page {
     /// Открыто системное окно выбора файла.
     picking: Option<(Target, Receiver<Option<PathBuf>>)>,
     error: Option<String>,
+    /// Микрофоны компьютера; список составляется в своём потоке.
+    microphones: Arc<Mutex<Vec<String>>>,
+    demo: Demo,
+}
+
+/// Экран шторки в самих настройках.
+#[derive(Default)]
+struct Demo {
+    screen: Screen,
+    frames: FrameStore,
+    nv12: Vec<u8>,
+    preview: Preview,
+}
+
+impl Demo {
+    fn show(&mut self, ui: &mut Ui, settings: &ShutterSettings, elapsed: Duration) {
+        const SIZE: (usize, usize) = (960, 540);
+        self.screen.set(settings);
+        self.screen.render(&mut self.nv12, SIZE.0, SIZE.1, elapsed);
+        self.frames.publish(&mut self.nv12, SIZE.0, SIZE.1);
+        let width = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(vec2(width, width * 9.0 / 16.0), Sense::hover());
+        self.preview.paint_frame(ui, &self.frames, rect);
+        let next = if settings.show_signalgram { 33 } else { 500 };
+        ui.ctx().request_repaint_after(Duration::from_millis(next));
+    }
 }
 
 impl Page {
     pub fn new() -> Self {
-        Self { tab: Tab::General, picking: None, error: None }
+        Self {
+            tab: Tab::General,
+            picking: None,
+            error: None,
+            microphones: Arc::default(),
+            demo: Demo::default(),
+        }
     }
 
     pub fn camera() -> Self {
@@ -64,17 +105,22 @@ impl Page {
                 open = !ui.add(done).clicked();
             });
         });
-        let tabs =
-            [Tab::General, Tab::Camera, Tab::Overlays, Tab::Battery, Tab::Sound, Tab::Themes, Tab::Updates];
-        let names = l.pick(
-            ["Общие", "Камера", "Оверлеи", "Батарея", "Звук", "Темы", "Обновления"],
-            ["General", "Camera", "Overlays", "Battery", "Sound", "Themes", "Updates"],
+        self.tabs(
+            ui,
+            [Tab::General, Tab::Camera, Tab::Overlays, Tab::Shutter, Tab::Sound],
+            l.pick(
+                ["Общие", "Камера", "Оверлеи", "Шторка", "Звук"],
+                ["General", "Camera", "Overlays", "Shutter", "Sound"],
+            ),
         );
-        let buttons = std::array::from_fn::<_, 7, _>(|i| (names[i], self.tab == tabs[i], true, ""));
-        if let Some(i) = toggles(ui, buttons) {
-            self.tab = tabs[i];
-            self.error = None;
-        }
+        self.tabs(
+            ui,
+            [Tab::Signalgram, Tab::Battery, Tab::Themes, Tab::Updates],
+            l.pick(
+                ["Сигналограмма", "Батарея", "Темы", "Обновления"],
+                ["Visualizer", "Battery", "Themes", "Updates"],
+            ),
+        );
         ui.spacing_mut().item_spacing.y = 8.0;
         if self.tab == Tab::Camera {
             // меняет сессию сама, копия настроек затёрла бы изменения
@@ -82,10 +128,13 @@ impl Page {
             return open;
         }
         let mut new = s.settings.clone();
+        self.picked(l, &mut new);
         match self.tab {
             Tab::Camera => {}
             Tab::General => self.general(ui, l, &mut new, engine),
             Tab::Overlays => self.overlays(ui, l, &mut new.overlay),
+            Tab::Shutter => self.shutter(ui, s, &mut new.shutter),
+            Tab::Signalgram => self.signalgram(ui, s, &mut new.signalgram),
             Tab::Battery => battery(ui, s, &mut new),
             Tab::Sound => sound(ui, s, &mut new),
             Tab::Themes => themes(ui, l, &mut new.theme),
@@ -96,6 +145,17 @@ impl Page {
         }
         s.update_settings(|old| *old = new);
         open
+    }
+
+    fn tabs<const N: usize>(&mut self, ui: &mut Ui, tabs: [Tab; N], names: [&str; N]) {
+        let buttons = std::array::from_fn::<_, N, _>(|i| (names[i], self.tab == tabs[i], true, ""));
+        if let Some(i) = toggles(ui, buttons) {
+            self.tab = tabs[i];
+            self.error = None;
+            if matches!(self.tab, Tab::Shutter | Tab::Signalgram) {
+                self.find_microphones(ui.ctx().clone());
+            }
+        }
     }
 
     fn general(&mut self, ui: &mut Ui, l: Lang, s: &mut Settings, engine: Option<&Engine>) {
@@ -164,16 +224,6 @@ impl Page {
                 "Drawn over the video on this computer: both the preview and other programs show them.",
             ),
         );
-        if let Some((target, rx)) = &self.picking {
-            match rx.try_recv() {
-                Ok(path) => {
-                    self.set_picture(l, o, *target, path);
-                    self.picking = None;
-                }
-                Err(TryRecvError::Disconnected) => self.picking = None,
-                Err(TryRecvError::Empty) => {}
-            }
-        }
         card(ui, l.pick("ВРЕМЯ И ДАТА", "TIME AND DATE"), |ui| {
             let all = [ClockMode::Off, ClockMode::Time, ClockMode::Date, ClockMode::DateTime];
             let names = l.pick(["Нет", "Время", "Дата", "Время и дата"], ["Off", "Time", "Date", "Both"]);
@@ -232,6 +282,182 @@ impl Page {
         });
     }
 
+    fn shutter(&mut self, ui: &mut Ui, s: &Session, o: &mut ShutterSettings) {
+        let l = s.lang;
+        hint(
+            ui,
+            l.pick(
+                "Это видят вместо камеры, пока шторка закрыта. Если ничего не выбрано — чёрный кадр.",
+                "What others see instead of the camera while the shutter is closed. Black if nothing is set.",
+            ),
+        );
+        let closed = s.pipeline.closed_at().map(|t| t.elapsed()).unwrap_or_default();
+        self.demo.screen.sample = false;
+        self.demo.show(ui, o, closed);
+        card(ui, l.pick("НАДПИСЬ", "TEXT"), |ui| {
+            let field = TextEdit::multiline(&mut o.text).char_limit(500).desired_rows(2);
+            let r = ui.add(field.desired_width(f32::INFINITY));
+            let name = l.pick("Надпись на шторке", "Shutter text");
+            r.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, name));
+            ui.checkbox(
+                &mut o.show_timer,
+                l.pick("Таймер: сколько шторка уже закрыта", "Timer: how long the shutter has been closed"),
+            );
+        });
+        card(ui, l.pick("ФОН", "BACKGROUND"), |ui| {
+            self.picture_row(ui, l, Target::Shutter, &o.background_path);
+            if !o.background_path.is_empty() {
+                let all = [BackgroundMode::Fill, BackgroundMode::Fit];
+                let names =
+                    l.pick(["Заполнить кадр", "Показать целиком"], ["Fill the picture", "Show it whole"]);
+                let buttons =
+                    std::array::from_fn::<_, 2, _>(|i| (names[i], o.background_mode == all[i], true, ""));
+                if let Some(i) = toggles(ui, buttons) {
+                    o.background_mode = all[i];
+                }
+                if ui.button(l.pick("Убрать фон", "Remove the background")).clicked() {
+                    o.background_path.clear();
+                }
+            }
+        });
+        let mut g = o.signalgram();
+        card(ui, l.pick("СИГНАЛОГРАММА ГОЛОСА", "VOICE VISUALIZER"), |ui| {
+            let text = l.pick("Показывать на экране шторки", "Show on the shutter screen");
+            ui.checkbox(&mut g.enabled, text);
+            if g.enabled {
+                self.signalgram_rows(ui, l, &mut g);
+            }
+        });
+        o.set_signalgram(g);
+    }
+
+    fn signalgram(&mut self, ui: &mut Ui, s: &Session, g: &mut SignalgramSettings) {
+        let l = s.lang;
+        hint(
+            ui,
+            l.pick(
+                "Движется в такт голосу с микрофона компьютера. Сам звук никуда не отправляется.",
+                "Moves with the voice from this computer's microphone. The sound itself is not sent anywhere.",
+            ),
+        );
+        // при работающей камере всё видно на самом видео
+        if !g.enabled || s.pipeline.shutter() || s.pipeline.frames().size().is_none() {
+            let mut demo = ShutterSettings::default();
+            demo.set_signalgram(SignalgramSettings { enabled: true, ..g.clone() });
+            // выключенная сигналограмма не должна включать микрофон
+            self.demo.screen.sample = !g.enabled;
+            self.demo.show(ui, &demo, Duration::ZERO);
+        }
+        card(ui, l.pick("ПОВЕРХ ВИДЕО", "OVER THE VIDEO"), |ui| {
+            ui.checkbox(&mut g.enabled, l.pick("Показывать поверх видео", "Show over the video"));
+            self.signalgram_rows(ui, l, g);
+        });
+        hint(
+            ui,
+            l.pick(
+                "Когда шторка закрыта, она не видна: у экрана шторки своя сигналограмма.",
+                "Hidden while the shutter is closed: the shutter screen has its own visualizer.",
+            ),
+        );
+    }
+
+    fn signalgram_rows(&mut self, ui: &mut Ui, l: Lang, g: &mut SignalgramSettings) {
+        let all = [Preset::Bars, Preset::Wave, Preset::Pulse];
+        let names = l.pick(["Спектр", "Волна", "Пульс"], ["Bars", "Wave", "Pulse"]);
+        let buttons = std::array::from_fn::<_, 3, _>(|i| (names[i], g.preset == all[i], true, ""));
+        if let Some(i) = toggles(ui, buttons) {
+            g.preset = all[i];
+        }
+        self.microphone_row(ui, l, &mut g.mic_device_name);
+        let names = match g.preset {
+            Preset::Bars => l.pick(["Верх", "Низ"], ["Top", "Bottom"]),
+            Preset::Wave => l.pick(["Волна", "Свечение"], ["Wave", "Glow"]),
+            Preset::Pulse => l.pick(["Первый", "Второй"], ["First", "Second"]),
+        };
+        let mut colors = g.colors.get(g.preset);
+        let old = colors;
+        ui.horizontal(|ui| {
+            ui.scope(|ui| {
+                ui.set_width(120.0);
+                caption(ui, l.pick("Цвета", "Colours"));
+            });
+            for (name, color) in names.into_iter().zip(&mut colors) {
+                ui.color_edit_button_srgb(color);
+                caption(ui, name);
+            }
+        });
+        if colors != old {
+            g.colors.set(g.preset, colors);
+        }
+        percent(ui, l.pick("По горизонтали", "Across"), &mut g.x, 0.0);
+        percent(ui, l.pick("По вертикали", "Down"), &mut g.y, 0.0);
+        percent(ui, l.pick("Размер", "Size"), &mut g.size, 5.0);
+        ui.horizontal(|ui| {
+            let name = l.pick("Поворот", "Turn");
+            ui.scope(|ui| {
+                ui.set_width(120.0);
+                caption(ui, name);
+            });
+            let text = format!("{:.0}°", g.rotation);
+            if let Some(v) = slider(ui, name, true, g.rotation, (0.0, 360.0), 1.0, &text) {
+                g.rotation = v;
+            }
+        });
+        ui.checkbox(&mut g.backdrop, l.pick("Тёмная подложка", "Dark backdrop"));
+    }
+
+    fn microphone_row(&mut self, ui: &mut Ui, l: Lang, name: &mut String) {
+        let default = l.pick("Микрофон по умолчанию", "Default microphone");
+        let shown = if name.is_empty() { default } else { name.as_str() }.to_owned();
+        let list = self.microphones.lock().unwrap().clone();
+        let r = ComboBox::from_id_salt("microphone")
+            .width(ui.available_width())
+            .truncate()
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(name, String::new(), default);
+                for m in &list {
+                    ui.selectable_value(name, m.clone(), m);
+                }
+            })
+            .response;
+        // могли подключить новый
+        if r.clicked() {
+            self.find_microphones(ui.ctx().clone());
+        }
+        if microphone::silent(name) {
+            let text = l.pick(
+                "С этого микрофона не приходит звук. Проверьте, подключён ли он и разрешён ли к нему доступ.",
+                "No sound from this microphone. Check that it is connected and that access to it is allowed.",
+            );
+            warning(ui, |ui, color| {
+                ui.label(RichText::new(text).size(12.0).color(color));
+            });
+        }
+    }
+
+    fn find_microphones(&self, ctx: Context) {
+        let list = self.microphones.clone();
+        std::thread::spawn(move || {
+            let found = microphone::devices();
+            *list.lock().unwrap() = found;
+            ctx.request_repaint();
+        });
+    }
+
+    /// Файл выбран?
+    fn picked(&mut self, l: Lang, s: &mut Settings) {
+        let Some((target, rx)) = &self.picking else { return };
+        match rx.try_recv() {
+            Ok(path) => {
+                self.set_picture(l, s, *target, path);
+                self.picking = None;
+            }
+            Err(TryRecvError::Disconnected) => self.picking = None,
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
     fn picture_row(&mut self, ui: &mut Ui, l: Lang, target: Target, path: &str) {
         ui.horizontal(|ui| {
             let button = Button::new(l.pick("Выбрать файл…", "Choose a file…"));
@@ -251,13 +477,15 @@ impl Page {
         let title = l.pick("Выберите картинку", "Choose a picture");
         std::thread::spawn(move || {
             let dialog = rfd::FileDialog::new().set_title(title);
-            let _ = tx.send(dialog.add_filter("PNG, JPEG", &["png", "jpg", "jpeg"]).pick_file());
+            let _ = tx.send(
+                dialog.add_filter("PNG, JPEG, BMP, GIF", &["png", "jpg", "jpeg", "bmp", "gif"]).pick_file(),
+            );
             ctx.request_repaint();
         });
         self.picking = Some((target, rx));
     }
 
-    fn set_picture(&mut self, l: Lang, o: &mut OverlaySettings, target: Target, path: Option<PathBuf>) {
+    fn set_picture(&mut self, l: Lang, s: &mut Settings, target: Target, path: Option<PathBuf>) {
         let Some(path) = path else { return };
         let path = path.to_string_lossy().into_owned();
         if open_image(&path).is_none() {
@@ -266,8 +494,9 @@ impl Page {
             return;
         }
         *match target {
-            Target::Frame => &mut o.custom_frame_path,
-            Target::Watermark => &mut o.watermark_image_path,
+            Target::Frame => &mut s.overlay.custom_frame_path,
+            Target::Watermark => &mut s.overlay.watermark_image_path,
+            Target::Shutter => &mut s.shutter.background_path,
         } = path;
     }
 }

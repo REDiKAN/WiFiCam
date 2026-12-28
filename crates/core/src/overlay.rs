@@ -85,20 +85,29 @@ impl Layer {
 
     /// Накладывает слой на кадр того же размера.
     pub fn blend(&self, nv12: &mut [u8]) {
+        self.blend_at(nv12, self.size(), (0, 0));
+    }
+
+    /// Накладывает слой на кадр `frame` левым верхним углом в точку `at` (чётную); слой должен помещаться.
+    pub fn blend_at(&self, nv12: &mut [u8], frame: (usize, usize), at: (usize, usize)) {
         let (w, h) = (self.w, self.h);
-        assert_eq!(nv12.len(), w * h * 3 / 2);
-        let (luma, chroma) = nv12.split_at_mut(w * h);
+        assert!(at.0 + w <= frame.0 && at.1 + h <= frame.1 && at.0 % 2 == 0 && at.1 % 2 == 0);
+        assert_eq!(nv12.len(), frame.0 * frame.1 * 3 / 2);
+        let (luma, chroma) = nv12.split_at_mut(frame.0 * frame.1);
         for &(tx, ty) in &self.tiles {
             let (right, bottom) = ((tx + TILE).min(w), (ty + TILE).min(h));
             for y in ty..bottom {
                 let row = y * w + tx..y * w + right;
-                for ((d, s), a) in luma[row.clone()].iter_mut().zip(&self.y[row.clone()]).zip(&self.a[row]) {
+                let start = (at.1 + y) * frame.0 + at.0 + tx;
+                let dst = &mut luma[start..start + row.len()];
+                for ((d, s), a) in dst.iter_mut().zip(&self.y[row.clone()]).zip(&self.a[row]) {
                     *d = mix(*d, *s, *a);
                 }
             }
             for y in ty / 2..bottom / 2 {
                 let row = y * (w / 2) + tx / 2..y * (w / 2) + right / 2;
-                let dst = &mut chroma[row.start * 2..row.end * 2];
+                let start = (at.1 / 2 + y) * frame.0 + at.0 + tx;
+                let dst = &mut chroma[start..start + row.len() * 2];
                 for ((d, s), a) in dst.chunks_exact_mut(2).zip(&self.uv[row.clone()]).zip(&self.ca[row]) {
                     d[0] = mix(d[0], s[0], *a);
                     d[1] = mix(d[1], s[1], *a);

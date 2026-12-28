@@ -6,11 +6,13 @@ use crate::decoder::Decoder;
 use crate::overlay::{Overlay, OverlaySettings};
 use crate::recorder::Recorder;
 use crate::settings::BlurMode;
+use crate::shutter::{Screen, ShutterSettings};
 use crate::stats::Counters;
+use crate::voice::SignalgramSettings;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use wificam_core::convert::{fill_black, Composer};
+use wificam_core::convert::Composer;
 use wificam_core::proto::{Codec, MAX_SIZE};
 
 /// Последний кадр. Виртуальные камеры читают его в своих потоках.
@@ -87,8 +89,8 @@ pub struct Pipeline {
     pub audio: Audio,
     pub recorder: Recorder,
     mirror: AtomicBool,
-    /// Вместо картинки — чёрный кадр, поток при этом не прерывается.
-    shutter: AtomicBool,
+    /// С какого момента вместо картинки показывается экран шторки; поток при этом не прерывается.
+    shutter: Mutex<Option<Instant>>,
     phone_rotation: AtomicI32,
     user_rotation: AtomicI32,
     inner: Mutex<Inner>,
@@ -106,6 +108,7 @@ struct Inner {
     nv12: Vec<u8>,
     blur: Blur,
     overlay: Overlay,
+    screen: Screen,
     counters: Counters,
     delay: Delay,
 }
@@ -176,22 +179,39 @@ impl Pipeline {
     pub fn set_overlay(&self, settings: &OverlaySettings) {
         self.inner.lock().unwrap().overlay.set(settings);
     }
+    pub fn set_signalgram(&self, settings: &SignalgramSettings) {
+        self.inner.lock().unwrap().overlay.set_signalgram(settings);
+    }
+    pub fn set_shutter_screen(&self, settings: &ShutterSettings) {
+        self.inner.lock().unwrap().screen.set(settings);
+    }
 
     pub fn set_blur(&self, mode: BlurMode) {
         self.inner.lock().unwrap().blur.set(mode);
     }
 
     pub fn shutter(&self) -> bool {
-        self.shutter.load(Ordering::Relaxed)
+        self.closed_at().is_some()
+    }
+    /// Когда закрыли шторку.
+    pub fn closed_at(&self) -> Option<Instant> {
+        *self.shutter.lock().unwrap()
     }
     pub fn set_shutter(&self, closed: bool) {
-        self.shutter.store(closed, Ordering::Relaxed);
+        self.close_at(closed.then(|| self.closed_at().unwrap_or_else(Instant::now)));
+    }
+    /// Шторка как у другого телефона: таймер на ней идёт дальше.
+    pub fn copy_shutter(&self, other: &Self) {
+        self.close_at(other.closed_at());
+    }
+    fn close_at(&self, since: Option<Instant>) {
+        *self.shutter.lock().unwrap() = since;
         // не дожидаясь следующего кадра; блокировка — чтобы его не опередил уже почти готовый
-        let mut inner = self.inner.lock().unwrap();
-        if let Some((w, h)) = self.frames().size().filter(|_| closed) {
-            inner.nv12.resize(w * h * 3 / 2, 0);
-            fill_black(&mut inner.nv12, w * h);
-            self.frames().publish(&mut inner.nv12, w, h);
+        let mut guard = self.inner.lock().unwrap();
+        let Inner { nv12, screen, .. } = &mut *guard;
+        if let (Some(since), Some((w, h))) = (since, self.frames().size()) {
+            screen.render(nv12, w, h, since.elapsed());
+            self.frames().publish(nv12, w, h);
         }
     }
 
@@ -286,6 +306,7 @@ impl Pipeline {
             nv12,
             blur,
             overlay,
+            screen,
             counters,
             delay,
         } = &mut *guard;
@@ -318,9 +339,8 @@ impl Pipeline {
         let (rotation, mirror) = (self.rotation(), self.mirror());
         decoder.decode(data, keyframe, |src, w, h| {
             if w <= MAX_SIZE.0 as usize && h <= MAX_SIZE.1 as usize {
-                if self.shutter() {
-                    nv12.resize(w * h * 3 / 2, 0);
-                    fill_black(nv12, w * h);
+                if let Some(since) = self.closed_at() {
+                    screen.render(nv12, w, h, since.elapsed());
                 } else {
                     composer.compose(src, w, h, nv12, rotation, mirror);
                     blur.apply(nv12, w, h, (rotation, mirror));
@@ -360,6 +380,26 @@ mod tests {
         p.frames().publish(&mut vec![200; 24], 4, 4);
         p.set_shutter(true);
         assert!(p.frames().with_latest(|f| f.unwrap().0[..16].iter().all(|y| *y == 16)));
+    }
+
+    #[test]
+    fn shutter_shows_its_screen() {
+        let p = Pipeline::default();
+        p.set_shutter_screen(&ShutterSettings { show_timer: true, ..Default::default() });
+        p.frames().publish(&mut vec![200; 320 * 180 * 3 / 2], 320, 180);
+        p.set_shutter(true);
+        let light =
+            |p: &Pipeline| p.frames().with_latest(|f| f.unwrap().0.iter().filter(|y| **y > 180).count());
+        assert!((50..5000).contains(&light(&p)), "{}", light(&p));
+        // повторное закрытие и переход к другому телефону не сбрасывают таймер
+        let since = p.closed_at();
+        p.set_shutter(true);
+        let other = Pipeline::default();
+        other.copy_shutter(&p);
+        assert!(since.is_some() && p.closed_at() == since && other.closed_at() == since);
+        p.set_shutter(false);
+        p.set_shutter(true);
+        assert_ne!(p.closed_at(), since);
     }
 
     #[test]

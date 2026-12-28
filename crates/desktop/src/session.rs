@@ -216,6 +216,8 @@ impl Unit {
         let pipeline = Arc::new(Pipeline::default());
         pipeline.set_mirror(settings.mirror_for(camera));
         pipeline.set_overlay(&settings.overlay);
+        pipeline.set_signalgram(&settings.signalgram);
+        pipeline.set_shutter_screen(&settings.shutter);
         pipeline.set_blur(settings.blur);
         Self {
             pipeline,
@@ -396,7 +398,7 @@ impl Session {
         }
         let Some(mut other) = self.other.take() else { return };
         // закрытая шторка остаётся закрытой, что бы ни показывал второй телефон
-        other.pipeline.set_shutter(self.pipeline.shutter());
+        other.pipeline.copy_shutter(&self.pipeline);
         let recording = self.pipeline.recorder.recording();
         if recording {
             self.pipeline.recorder.stop();
@@ -846,6 +848,12 @@ impl Session {
         }
         if s.overlay != old.overlay {
             self.pipeline.set_overlay(&s.overlay);
+        }
+        if s.signalgram != old.signalgram {
+            self.pipeline.set_signalgram(&s.signalgram);
+        }
+        if s.shutter != old.shutter {
+            self.pipeline.set_shutter_screen(&s.shutter);
         }
         if s.mirror_for(self.camera) != old.mirror_for(self.camera) {
             self.pipeline.set_mirror(s.mirror_for(self.camera));

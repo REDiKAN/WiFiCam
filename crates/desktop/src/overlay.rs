@@ -2,7 +2,8 @@
 //! Координаты — проценты кадра, размеры заданы для высоты 1080.
 
 use crate::settings::choice;
-use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
+use crate::voice::{Graph, SignalgramSettings};
+use ab_glyph::{Font, FontVec, PxScale, PxScaleFont, ScaleFont};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
@@ -126,17 +127,55 @@ fn clock_text(mode: ClockMode) -> String {
 struct Fonts {
     regular: FontVec,
     bold: FontVec,
+    mono: FontVec,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Face {
+    Regular,
+    Bold,
+    /// Все знаки одной ширины.
+    Mono,
+}
+
+impl Face {
+    fn font(self) -> &'static FontVec {
+        match self {
+            Face::Regular => &FONTS.regular,
+            Face::Bold => &FONTS.bold,
+            Face::Mono => &FONTS.mono,
+        }
+    }
+
+    fn sized(self, size: f32) -> PxScaleFont<&'static FontVec> {
+        let font = self.font();
+        // размер шрифта — это em, а ab_glyph считает высоту строки
+        let em = font.units_per_em().unwrap_or(1000.0);
+        font.as_scaled(PxScale::from(size * font.height_unscaled() / em))
+    }
+}
+
+pub fn line_height(face: Face, size: f32) -> f32 {
+    face.sized(size).height()
+}
+
+pub fn text_width(text: &str, face: Face, size: f32) -> f32 {
+    let font = face.sized(size);
+    let mut last = None;
+    text.chars()
+        .map(|c| {
+            let id = font.glyph_id(c);
+            last.replace(id).map_or(0.0, |l| font.kern(l, id)) + font.h_advance(id)
+        })
+        .sum()
 }
 
 /// Системный шрифт без засечек; если его нет — тот, что встроен в интерфейс.
 static FONTS: LazyLock<Fonts> = LazyLock::new(|| {
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
-    let load = |weight| {
-        const NAMES: [&str; 7] =
-            ["Segoe UI", "Inter", "Noto Sans", "Roboto", "DejaVu Sans", "Liberation Sans", "Arial"];
-        let candidates = NAMES.map(fontdb::Family::Name).into_iter().chain([fontdb::Family::SansSerif]);
-        for family in candidates {
+    let load = |names: &[&'static str], generic, weight| {
+        for family in names.iter().map(|n| fontdb::Family::Name(n)).chain([generic]) {
             let query = fontdb::Query { families: &[family], weight, ..Default::default() };
             let font = db.query(&query).and_then(|id| {
                 db.with_face_data(id, |data, i| FontVec::try_from_vec_and_index(data.to_vec(), i).ok())?
@@ -149,18 +188,25 @@ static FONTS: LazyLock<Fonts> = LazyLock::new(|| {
         FontVec::try_from_vec((*built_in.font_data["Ubuntu-Light"].font).as_ref().to_vec())
             .expect("built-in font")
     };
-    Fonts { regular: load(fontdb::Weight::NORMAL), bold: load(fontdb::Weight::BOLD) }
+    const SANS: [&str; 7] =
+        ["Segoe UI", "Inter", "Noto Sans", "Roboto", "DejaVu Sans", "Liberation Sans", "Arial"];
+    const MONO: [&str; 4] = ["Consolas", "Noto Sans Mono", "DejaVu Sans Mono", "Liberation Mono"];
+    Fonts {
+        regular: load(&SANS, fontdb::Family::SansSerif, fontdb::Weight::NORMAL),
+        bold: load(&SANS, fontdb::Family::SansSerif, fontdb::Weight::BOLD),
+        mono: load(&MONO, fontdb::Family::Monospace, fontdb::Weight::BOLD),
+    }
 });
 
 /// Рисование на прозрачном холсте.
-struct Canvas {
+pub struct Canvas {
     w: usize,
     h: usize,
-    rgba: Vec<u8>,
+    pub rgba: Vec<u8>,
 }
 
 impl Canvas {
-    fn new(w: usize, h: usize) -> Self {
+    pub fn new(w: usize, h: usize) -> Self {
         Self { w, h, rgba: vec![0; w * h * 4] }
     }
 
@@ -204,35 +250,45 @@ impl Canvas {
 
     /// Белый текст с тенью; `(x, y)` — левый верхний угол. Возвращает высоту строки.
     fn text(&mut self, text: &str, bold: bool, size: f32, (x, y): (f32, f32), alpha: u8) -> f32 {
-        let font = if bold { &FONTS.bold } else { &FONTS.regular };
-        // размер шрифта — это em, а ab_glyph считает высоту строки
-        let em = font.units_per_em().unwrap_or(1000.0);
-        let font = font.as_scaled(PxScale::from(size * font.height_unscaled() / em));
+        let face = if bold { Face::Bold } else { Face::Regular };
         let offset = (size * 0.06).max(1.5);
         let alpha = alpha as f32 / 255.0;
         for (d, color, alpha) in [(offset, [0; 3], alpha.min(190.0 / 255.0)), (0.0, [255; 3], alpha)] {
-            let mut pen = x + d;
-            let mut last = None;
-            for c in text.chars() {
-                let id = font.glyph_id(c);
-                if let Some(l) = last.replace(id) {
-                    pen += font.kern(l, id);
-                }
-                let glyph =
-                    id.with_scale_and_position(font.scale(), ab_glyph::point(pen, y + d + font.ascent()));
-                pen += font.h_advance(id);
-                if let Some(outline) = font.outline_glyph(glyph) {
-                    let min = outline.px_bounds().min;
-                    outline.draw(|gx, gy, cover| {
-                        self.put(min.x as i64 + gx as i64, min.y as i64 + gy as i64, color, cover * alpha);
-                    });
-                }
-            }
+            self.line(text, face, size, (x + d, y + d), color, alpha);
         }
-        font.height()
+        line_height(face, size)
     }
 
-    fn image(&mut self, image: &RgbaImage, x: f32, y: f32, w: f32, h: f32) {
+    /// Строка без тени; `(x, y)` — левый верхний угол.
+    pub fn line(
+        &mut self,
+        text: &str,
+        face: Face,
+        size: f32,
+        (x, y): (f32, f32),
+        color: [u8; 3],
+        alpha: f32,
+    ) {
+        let font = face.sized(size);
+        let mut pen = x;
+        let mut last = None;
+        for c in text.chars() {
+            let id = font.glyph_id(c);
+            if let Some(l) = last.replace(id) {
+                pen += font.kern(l, id);
+            }
+            let glyph = id.with_scale_and_position(font.scale(), ab_glyph::point(pen, y + font.ascent()));
+            pen += font.h_advance(id);
+            if let Some(outline) = font.outline_glyph(glyph) {
+                let min = outline.px_bounds().min;
+                outline.draw(|gx, gy, cover| {
+                    self.put(min.x as i64 + gx as i64, min.y as i64 + gy as i64, color, cover * alpha);
+                });
+            }
+        }
+    }
+
+    pub fn image(&mut self, image: &RgbaImage, x: f32, y: f32, w: f32, h: f32) {
         let (iw, ih) = (w.round() as u32, h.round() as u32);
         if iw == 0 || ih == 0 || iw > 8192 || ih > 8192 {
             return;
@@ -248,13 +304,13 @@ impl Canvas {
 
 /// Картинка с диска; читается один раз на каждый путь.
 #[derive(Default)]
-struct Picture {
+pub struct Picture {
     path: String,
     image: Option<RgbaImage>,
 }
 
 impl Picture {
-    fn load(&mut self, path: &str) -> Option<&RgbaImage> {
+    pub fn load(&mut self, path: &str) -> Option<&RgbaImage> {
         if self.path != path {
             self.path = path.into();
             self.image = open_image(path);
@@ -281,9 +337,15 @@ pub struct Overlay {
     layer: Option<Layer>,
     frame: Picture,
     watermark: Picture,
+    signalgram: SignalgramSettings,
+    graph: Graph,
 }
 
 impl Overlay {
+    pub fn set_signalgram(&mut self, settings: &SignalgramSettings) {
+        self.signalgram = settings.clone();
+    }
+
     pub fn set(&mut self, settings: &OverlaySettings) {
         if self.settings != *settings {
             self.settings = settings.clone();
@@ -305,6 +367,7 @@ impl Overlay {
             layer.blend(nv12);
             self.layer = Some(layer);
         }
+        self.graph.apply(&self.signalgram, nv12, w, h);
         if self.settings.black_and_white {
             grayscale(nv12, w, h);
         }

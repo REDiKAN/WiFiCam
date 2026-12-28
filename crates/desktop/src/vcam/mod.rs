@@ -14,6 +14,8 @@ use wificam_core::convert::{fill_black, nv12_to_i420, yuv420_len, Scaler};
 mod pipewire;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 mod pw_mic;
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+pub use pw_mic::format_param;
 #[cfg(windows)]
 mod shm;
 #[cfg(target_os = "linux")]

@@ -34,10 +34,10 @@ pub fn run(out: &Arc<Output>) {
     }
 }
 
-pub(super) fn format_param() -> Vec<u8> {
+pub fn format_param(rate: u32) -> Vec<u8> {
     let mut info = AudioInfoRaw::new();
     info.set_format(AudioFormat::S16LE);
-    info.set_rate(AUDIO_RATE);
+    info.set_rate(rate);
     info.set_channels(1);
     let mut position = [0; spa_sys::SPA_AUDIO_MAX_CHANNELS as usize];
     position[0] = spa_sys::SPA_AUDIO_CHANNEL_MONO;
@@ -116,7 +116,7 @@ fn serve(out: &Arc<Output>) -> Result<(), pw::Error> {
         })
         .register()?;
 
-    let format = format_param();
+    let format = format_param(AUDIO_RATE);
     let mut params = [Pod::from_bytes(&format).expect("valid pod")];
     stream.connect(Direction::Output, None, StreamFlags::MAP_BUFFERS, &mut params)?;
 
@@ -184,7 +184,7 @@ mod tests {
             })
             .register()
             .unwrap();
-        let format = format_param();
+        let format = format_param(AUDIO_RATE);
         stream
             .connect(
                 Direction::Input,

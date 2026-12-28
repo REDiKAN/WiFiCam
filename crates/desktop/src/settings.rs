@@ -2,6 +2,8 @@
 
 use crate::looks::{Look, Preset};
 use crate::overlay::OverlaySettings;
+use crate::shutter::ShutterSettings;
+use crate::voice::SignalgramSettings;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -176,6 +178,10 @@ pub struct Settings {
     pub global_shortcut: bool,
     pub blur: BlurMode,
     pub overlay: OverlaySettings,
+    /// Экран закрытой шторки.
+    pub shutter: ShutterSettings,
+    /// Сигналограмма голоса поверх видео.
+    pub signalgram: SignalgramSettings,
     pub power_saver_enabled: bool,
     pub low_battery_percent: i32,
     pub low_battery_action: SaverAction,
@@ -221,6 +227,8 @@ impl Default for Settings {
             global_shortcut: cfg!(windows),
             blur: BlurMode::Off,
             overlay: OverlaySettings::default(),
+            shutter: ShutterSettings::default(),
+            signalgram: SignalgramSettings::default(),
             power_saver_enabled: true,
             low_battery_percent: 20,
             low_battery_action: SaverAction::Reduce,
@@ -282,6 +290,8 @@ impl Settings {
         s.low_battery_percent = s.low_battery_percent.clamp(*LOW_BATTERY.start(), *LOW_BATTERY.end());
         s.overheat_temp = s.overheat_temp.clamp(*OVERHEAT.start(), *OVERHEAT.end());
         s.overlay.normalize();
+        s.shutter.normalize();
+        s.signalgram.normalize();
         Some(s)
     }
 
@@ -318,6 +328,8 @@ impl Settings {
 mod tests {
     use super::*;
     use crate::overlay::{ClockMode, FrameMode};
+    use crate::shutter::BackgroundMode;
+    use crate::voice::Preset;
 
     #[test]
     fn reads_v1_file() {
@@ -362,6 +374,31 @@ mod tests {
         assert_eq!((s.theme, s.stream_password.as_str()), (Theme::Mint, "1234"));
         assert_eq!(Settings::parse(br#"{"Theme":"pink"}"#).unwrap().theme, Theme::Dark);
         assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("Password"));
+    }
+
+    #[test]
+    fn reads_v1_8_file() {
+        let s = Settings::parse(
+            r##"{"Shutter":{"Text":"Перерыв\r\n5 минут","ShowTimer":true,"BackgroundPath":"C:\\a.png",
+                "BackgroundMode":"fit","ShowSignalgram":true,"MicDeviceName":"USB","SignalgramPreset":"wave",
+                "SignalgramX":-3,"SignalgramY":70,"SignalgramSize":1,"SignalgramRotation":405,
+                "SignalgramBackdrop":false,"Colors":{"SpectrumTop":"#FF5A3C","WaveLine":"red"}},
+                "Signalgram":{"Enabled":true,"Preset":"pulse","X":22,"Rotation":45,"Backdrop":false}}"##
+                .as_bytes(),
+        )
+        .unwrap();
+        let g = s.shutter.signalgram();
+        assert_eq!((s.shutter.text.as_str(), s.shutter.show_timer), ("Перерыв\r\n5 минут", true));
+        assert_eq!(s.shutter.background_mode, BackgroundMode::Fit);
+        assert_eq!((g.preset, g.x, g.y, g.size, g.rotation), (Preset::Wave, 0.0, 70.0, 5.0, 45.0));
+        assert_eq!((g.colors.spectrum_top.as_str(), g.colors.wave_line.as_str()), ("#FF5A3C", "#EBF8FF"));
+        assert!(g.enabled && !g.backdrop && g.mic_device_name == "USB");
+        let g = &s.signalgram;
+        assert_eq!((g.preset, g.x, g.y, g.size, g.rotation), (Preset::Pulse, 22.0, 84.0, 35.0, 45.0));
+        assert!(g.enabled && !g.backdrop);
+        assert_eq!(Settings::parse(&serde_json::to_vec(&s).unwrap()), Some(s));
+        let d = ShutterSettings::default().signalgram();
+        assert_eq!((d.x, d.y, d.size, d.enabled), (50.0, 80.0, 40.0, false));
     }
 
     #[test]

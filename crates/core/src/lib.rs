@@ -10,4 +10,5 @@ pub mod pairing;
 pub mod proto;
 pub mod secure;
 pub mod shm;
+pub mod signalgram;
 pub mod tuning;

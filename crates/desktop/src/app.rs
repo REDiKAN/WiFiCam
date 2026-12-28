@@ -100,7 +100,7 @@ pub struct Address {
 }
 
 #[derive(Default)]
-struct Preview {
+pub struct Preview {
     texture: Option<TextureHandle>,
     shown: (u64, [usize; 2]),
     rgba: Vec<u8>,
@@ -723,8 +723,8 @@ impl App {
                     s.pipeline.shutter(),
                     true,
                     l.pick(
-                        "Чёрный кадр вместо картинки, соединение не прерывается",
-                        "A black picture instead of the video, the connection stays",
+                        "Заставка вместо камеры: чёрный кадр или свой экран (Настройки → Шторка)",
+                        "A cover instead of the camera: black or your own screen (Settings → Shutter)",
                     ),
                 ),
                 (
@@ -1618,7 +1618,7 @@ impl Preview {
         }
     }
 
-    fn paint_frame(&mut self, ui: &Ui, frames: &FrameStore, rect: Rect) {
+    pub fn paint_frame(&mut self, ui: &Ui, frames: &FrameStore, rect: Rect) {
         let ppp = ui.ctx().pixels_per_point();
         let id = frames.id();
         frames.with_latest(|frame| {
@@ -1909,6 +1909,55 @@ mod tests {
         }
     }
 
+    /// Вкладки «Шторка» и «Сигналограмма»: помещаются и меняют настройки.
+    #[test]
+    fn shutter_and_visualizer_settings() {
+        for lang in [Lang::Ru, Lang::En] {
+            let mut settings = Settings::default();
+            settings.shutter.background_path = "/no/such/picture.png".into();
+            settings.shutter.show_signalgram = true;
+            let mut h = harness_with(lang, settings);
+            h.step();
+            h.get_by_label(lang.pick("Настройки", "Settings")).click();
+            h.run_steps(2);
+            let left = 1320.0 - PANEL_WIDTH - 2.0 * MARGIN as f32;
+            let inside = |h: &Harness<App>, label: &str| {
+                let r = h.get_all_by_label(label).last().unwrap().rect();
+                assert!(r.left() >= left - 1.0 && r.right() <= 1320.0 - MARGIN as f32, "{label} {r:?}");
+            };
+            let tab = lang.pick("Сигналограмма", "Visualizer");
+            inside(&h, tab);
+            h.get_by_label(tab).click();
+            h.run_steps(3);
+            h.get_by_label(lang.pick("Показывать поверх видео", "Show over the video")).click();
+            h.get_by_label(lang.pick("Пульс", "Pulse")).click();
+            h.run_steps(3);
+            inside(&h, lang.pick("Пульс", "Pulse"));
+            // вкладка, а не кнопка шторки под видео
+            let name = lang.pick("Шторка", "Shutter");
+            let all: Vec<_> = h.get_all_by_label(name).collect();
+            all.iter().find(|n| n.rect().left() >= left).unwrap().click();
+            drop(all);
+            h.run_steps(3);
+            assert!(!h.state().session.lock().unwrap().pipeline.shutter());
+            let text = lang.pick("Надпись на шторке", "Shutter text");
+            h.get_by_label(text).focus();
+            h.step();
+            h.get_by_label(text).type_text("Hi");
+            h.run_steps(2);
+            h.get_by_label(lang.pick("Показать целиком", "Show it whole")).click();
+            h.run_steps(3);
+            inside(&h, lang.pick("Показать целиком", "Show it whole"));
+            h.get_by_label(lang.pick("Убрать фон", "Remove the background")).click();
+            h.run_steps(3);
+            let s = &h.state().session.lock().unwrap().settings;
+            assert!(s.signalgram.enabled && s.signalgram.preset == crate::voice::Preset::Pulse);
+            assert_eq!((s.shutter.text.as_str(), s.shutter.background_path.as_str()), ("Hi", ""));
+            assert_eq!(s.shutter.background_mode, crate::shutter::BackgroundMode::Fit);
+            assert_eq!(s.shutter.signalgram_preset, crate::voice::Preset::Bars);
+        }
+    }
+
     #[test]
     fn codec_buttons() {
         let mut h = harness(Lang::En);
@@ -2044,7 +2093,12 @@ mod tests {
         // WIFICAM_CLICK="Настройки,Оверлеи" — нажать кнопки перед снимком
         for label in std::env::var("WIFICAM_CLICK").unwrap_or_default().split(',').filter(|l| !l.is_empty()) {
             // у кнопки записи в надписи идёт время
-            if label == "Стоп" { h.get_by_label_contains(label) } else { h.get_by_label(label) }.click();
+            match label {
+                "Стоп" => h.get_by_label_contains(label),
+                // «Шторка» — и вкладка настроек, и кнопка под видео
+                _ => h.get_all_by_label(label).next().unwrap(),
+            }
+            .click();
             run(&mut h, Duration::from_millis(500));
         }
         if let Ok(shot) = std::env::var("WIFICAM_SHOT") {
