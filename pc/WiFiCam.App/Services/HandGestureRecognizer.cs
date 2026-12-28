@@ -34,17 +34,18 @@ public sealed class HandGestureRecognizer : IDisposable
     private const float PalmScoreThreshold = 0.5f;
     private const float PalmNmsThreshold = 0.3f;
     private const float HandConfidenceThreshold = 0.55f;
-    private const int PalmRefreshFrames = 10; // как часто перепроверять положение ладони детектором (≈ раз в 0.4 с)
+    // Если уверенность трека долго держится чуть выше порога — считаем трек ненадёжным и ищем ладонь заново
+    private const float TrackedReliableConfidence = 0.60f;
+    private const int TrackedLowConfidenceFrames = 4;
 
     private InferenceSession? _palmSession;
     private InferenceSession? _handSession;
     private bool _disposed;
 
-    // Трекинг: после успешного распознавания модель 21 точки запускается по прошлой области ладони каждый кадр,
-    // а детектор ладони — только при потере руки или периодически для подстройки.
+    // Трекинг: пока трек живой, модель 21 точки запускается по прошлой области ладони каждый кадр;
+    // детектор ладони — только когда трека нет (потеря руки, падение уверенности ниже порога).
     private PalmCandidate? _trackedPalm;
-    private int _frameIndex;
-    private int _lastPalmFrame = -100;
+    private int _lowConfidenceFrames;
 
     // Кадр детектора (уменьшенный RGB, максимум 960 по длинной стороне)
     private byte[] _rgb = Array.Empty<byte>();
@@ -95,8 +96,9 @@ public sealed class HandGestureRecognizer : IDisposable
 
     /// <summary>
     /// Находит руку на чистом NV12-кадре (без оверлеев и рисунка) и возвращает 21 точку или null.
-    /// Пока рука удерживается, модель 21 точки работает по прошлой области ладони (быстро, ~20–30 раз/с);
-    /// детектор ладони перезапускается при потере или раз в PalmRefreshFrames кадров.
+    /// Пока трек живой, модель 21 точки работает по прошлой области ладони каждый кадр (быстро, ~20–30 раз/с)
+    /// и детектор ладони не запускается. Детектор ладони перезапускается только при потере руки
+    /// (модель не нашла кисть / уверенность ниже порога).
     /// </summary>
     public HandResult? DetectNv12(byte[] nv12, int width, int height)
     {
@@ -104,66 +106,107 @@ public sealed class HandGestureRecognizer : IDisposable
         if (nv12.Length < width * height * 3 / 2 || width <= 0 || height <= 0 || (width & 1) != 0 || (height & 1) != 0) return null;
 
         PrepareRgbFromNv12(nv12, width, height);
-        _frameIndex++;
 
-        HandResult? hand = null;
-        bool refresh = _trackedPalm == null || (_frameIndex - _lastPalmFrame) >= PalmRefreshFrames;
-
-        if (!refresh && _trackedPalm != null)
+        if (_trackedPalm != null)
         {
-            hand = EstimateHand(_trackedPalm);
-            if (hand == null) refresh = true;
-        }
-
-        if (refresh)
-        {
-            _lastPalmFrame = _frameIndex;
-            var palms = DetectPalms();
-            HandResult? best = null;
-            PalmCandidate? bestPalm = null;
-            foreach (var palm in palms)
+            var tracked = EstimateHand(_trackedPalm);
+            if (tracked != null)
             {
-                var h = EstimateHand(palm);
-                if (h != null && (best == null || h.Confidence > best.Confidence))
+                bool lowConfidence = tracked.Confidence < TrackedReliableConfidence;
+                _lowConfidenceFrames = lowConfidence ? _lowConfidenceFrames + 1 : 0;
+                if (_lowConfidenceFrames < TrackedLowConfidenceFrames)
                 {
-                    best = h;
-                    bestPalm = palm;
+                    UpdateTrackedPalm(_trackedPalm, tracked, true);
+                    return tracked;
                 }
+                // трек долго еле проходит порог — сбрасываем и ниже ищем ладонь детектором
             }
-            if (best != null)
-            {
-                hand = best;
-                _trackedPalm = bestPalm;
-            }
-            else if (hand == null && _trackedPalm != null)
-            {
-                // детектор ладони не нашёл руку — пробуем ещё раз по прошлому треку
-                hand = EstimateHand(_trackedPalm);
-                if (hand == null) _trackedPalm = null;
-            }
-            else if (hand == null)
-            {
-                _trackedPalm = null;
-            }
+            // трек потерян — ищем ладонь заново
+            _trackedPalm = null;
+            _lowConfidenceFrames = 0;
         }
 
-        if (hand != null && _trackedPalm != null)
-            UpdateTrackedPalm(_trackedPalm, hand);
-        return hand;
+        var palms = DetectPalms();
+        if (palms.Count == 0) return null;
+        HandResult? best = null;
+        PalmCandidate? bestPalm = null;
+        foreach (var palm in palms)
+        {
+            var h = EstimateHand(palm);
+            if (h != null && (best == null || h.Confidence > best.Confidence))
+            {
+                best = h;
+                bestPalm = palm;
+            }
+        }
+        if (best == null || bestPalm == null) return null;
+        UpdateTrackedPalm(bestPalm, best, false);
+        _trackedPalm = bestPalm;
+        _lowConfidenceFrames = 0;
+        return best;
     }
 
-    /// <summary>Пересчитывает область ладони и 7 опорных точек по результату модели 21 точки (для трекинга).</summary>
-    private static void UpdateTrackedPalm(PalmCandidate palm, HandResult h)
+    /// <summary>
+    /// Пересчитывает область ладони и 7 опорных точек по результату модели 21 точки (для трекинга).
+    /// При обновлении существующего трека опорные точки слегка сглаживаются (EMA с адаптивным коэффициентом),
+    /// чтобы кроп для следующего кадра не дёргался от покадрового шума модели.
+    /// </summary>
+    private static void UpdateTrackedPalm(PalmCandidate palm, HandResult h, bool smooth)
     {
         // Индексы MediaPipe: 0 — запястье, 5,9,13,17 — основания пальцев, 1,2 — большой палец
         ReadOnlySpan<int> ids = stackalloc int[] { 0, 5, 9, 13, 17, 1, 2 };
+        Span<float> nx = stackalloc float[7];
+        Span<float> ny = stackalloc float[7];
         float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
         for (int k = 0; k < 7; k++)
         {
             int id = ids[k];
             float x = h.X[id], y = h.Y[id];
-            palm.Landmarks[k * 2] = x;
-            palm.Landmarks[k * 2 + 1] = y;
+            nx[k] = x;
+            ny[k] = y;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+        }
+
+        if (smooth)
+        {
+            float shift = 0f;
+            float oldMinX = float.MaxValue, oldMaxX = float.MinValue, oldMinY = float.MaxValue, oldMaxY = float.MinValue;
+            for (int k = 0; k < 7; k++)
+            {
+                float ox = palm.Landmarks[k * 2], oy = palm.Landmarks[k * 2 + 1];
+                float dx = nx[k] - ox, dy = ny[k] - oy;
+                float d = MathF.Sqrt(dx * dx + dy * dy);
+                if (d > shift) shift = d;
+                if (ox < oldMinX) oldMinX = ox;
+                if (ox > oldMaxX) oldMaxX = ox;
+                if (oy < oldMinY) oldMinY = oy;
+                if (oy > oldMaxY) oldMaxY = oy;
+            }
+            float oldSize = Math.Max(8f, Math.Max(oldMaxX - oldMinX, oldMaxY - oldMinY));
+            // мелкие сдвиги (шум) сглаживаются сильнее, быстрое движение руки проходит почти без задержки
+            float alpha = Math.Clamp(0.4f + (shift / oldSize) * 3f, 0.4f, 1f);
+            for (int k = 0; k < 7; k++)
+            {
+                palm.Landmarks[k * 2] = palm.Landmarks[k * 2] + (nx[k] - palm.Landmarks[k * 2]) * alpha;
+                palm.Landmarks[k * 2 + 1] = palm.Landmarks[k * 2 + 1] + (ny[k] - palm.Landmarks[k * 2 + 1]) * alpha;
+            }
+        }
+        else
+        {
+            for (int k = 0; k < 7; k++)
+            {
+                palm.Landmarks[k * 2] = nx[k];
+                palm.Landmarks[k * 2 + 1] = ny[k];
+            }
+        }
+
+        minX = float.MaxValue; minY = float.MaxValue; maxX = float.MinValue; maxY = float.MinValue;
+        for (int k = 0; k < 7; k++)
+        {
+            float x = palm.Landmarks[k * 2], y = palm.Landmarks[k * 2 + 1];
             if (x < minX) minX = x;
             if (x > maxX) maxX = x;
             if (y < minY) minY = y;

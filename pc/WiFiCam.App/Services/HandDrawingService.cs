@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -309,6 +310,11 @@ public sealed class HandDrawingService : IDisposable
     private const float DwellRadius = 0.035f;
     private const float DwellRearmRadius = 0.06f;
     private const float MinStrokeStep = 0.003f;
+    // Фильтр One-Euro для курсора (координаты в долях высоты кадра, скорость — высот/с)
+    private const double OneEuroMinCutoff = 1.0;        // Гц: плавность в покое (сильнее гасит шум)
+    private const double OneEuroBeta = 4.0;             // отзывчивость при движении: cutoff = minCutoff + beta·скорость
+    private const double OneEuroDerivativeCutoff = 1.0; // Гц: сглаживание оценки скорости
+    private const float PointerDeadZone = 0.0025f;      // мёртвая зона в покое, доля высоты кадра (≈2.5 px при 1080p)
 
     private readonly VideoPipeline _pipeline;
     private readonly HandGestureRecognizer _recognizer = new();
@@ -337,7 +343,9 @@ public sealed class HandDrawingService : IDisposable
     private bool _lastHandVisible;
     private int _lostFrames;
     private bool _hasPointer;
-    private float _smoothX, _smoothY, _lastRawX, _lastRawY;
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly OneEuroFilter2D _pointerFilter = new(OneEuroMinCutoff, OneEuroBeta, OneEuroDerivativeCutoff);
+    private float _outAx, _outAy; // сглаженный курсор в координатах «доля высоты кадра» (x с учётом пропорций)
     private readonly bool[] _fingerExt = new bool[4]; // указательный, средний, безымянный, мизинец
     private bool _penDownState;
     private int _pointCount, _notPointCount;
@@ -523,6 +531,7 @@ public sealed class HandDrawingService : IDisposable
         _lostFrames = 0;
         _lastHandVisible = false;
         _hasPointer = false;
+        _pointerFilter.Reset();
         _penDownState = false;
         _pointCount = _notPointCount = 0;
         _dwellArmed = true;
@@ -563,31 +572,34 @@ public sealed class HandDrawingService : IDisposable
             _hasDwellTrigger = false;
         }
 
-        // 1. Сглаживание курсора (кончик указательного пальца, точка 8)
+        // 1. Сглаживание курсора (кончик указательного пальца, точка 8):
+        //    One-Euro фильтр по времени (в покое почти фиксирует, при движении почти не отстаёт) + мёртвая зона.
         float rawX = Math.Clamp(hand.X[8] / hand.ImageW, 0f, 1f);
         float rawY = Math.Clamp(hand.Y[8] / hand.ImageH, 0f, 1f);
         float aspect = (float)hand.ImageW / hand.ImageH;
+        float rawAx = rawX * aspect, rawAy = rawY; // изотропные координаты: единица = высота кадра
+        double now = _clock.Elapsed.TotalSeconds;
         if (!_hasPointer)
         {
-            _smoothX = rawX;
-            _smoothY = rawY;
-            _lastRawX = rawX;
-            _lastRawY = rawY;
+            _pointerFilter.Reset();
+            var f0 = _pointerFilter.Filter(rawAx, rawAy, now);
+            _outAx = (float)f0.X;
+            _outAy = (float)f0.Y;
             _hasPointer = true;
         }
         else
         {
-            float dxA = (rawX - _lastRawX) * aspect;
-            float dyA = rawY - _lastRawY;
-            float speed = MathF.Sqrt(dxA * dxA + dyA * dyA);
-            float alpha = Math.Clamp(0.32f + speed * 16f, 0.32f, 0.9f);
-            _smoothX += (rawX - _smoothX) * alpha;
-            _smoothY += (rawY - _smoothY) * alpha;
-            _lastRawX = rawX;
-            _lastRawY = rawY;
+            var f = _pointerFilter.Filter(rawAx, rawAy, now);
+            float dzx = rawAx - _outAx, dzy = rawAy - _outAy;
+            // мёртвая зона: пока сырая точка в пределах радиуса от текущего курсора — курсор стоит на месте
+            if (dzx * dzx + dzy * dzy >= PointerDeadZone * PointerDeadZone)
+            {
+                _outAx = (float)f.X;
+                _outAy = (float)f.Y;
+            }
         }
-        var pointer = new PointF(_smoothX, _smoothY);
-        float pointerAx = _smoothX * aspect, pointerAy = _smoothY;
+        var pointer = new PointF(_outAx / aspect, _outAy);
+        float pointerAx = _outAx, pointerAy = _outAy;
 
         // 2. Состояние пальцев по 3D world landmarks (с гистерезисом)
         var (idxExt, midExt, ringExt, pinkyExt) = UpdateFingerStates(hand);
@@ -623,7 +635,10 @@ public sealed class HandDrawingService : IDisposable
         if (_lostFrames >= 3)
             Array.Clear(_fingerExt, 0, _fingerExt.Length);
         if (_lostFrames >= 4)
+        {
             _hasPointer = false;
+            _pointerFilter.Reset();
+        }
 
         lock (_sync)
         {
@@ -860,6 +875,68 @@ public sealed class HandDrawingService : IDisposable
         double cos = (v1x * v2x + v1y * v2y + v1z * v2z) / (len1 * len2);
         cos = Math.Clamp(cos, -1.0, 1.0);
         return (float)(Math.Acos(cos) * 180.0 / Math.PI);
+    }
+
+    /// <summary>
+    /// Двумерный фильтр One-Euro (Casiez et al., 2012): адаптивный низкочастотный фильтр с частотой среза
+    /// cutoff = minCutoff + beta·|скорость|. В покое давит шум модели, при движении открывается и почти не даёт задержки.
+    /// Работает по реальному времени между отсчётами, а не по номеру кадра.
+    /// </summary>
+    private sealed class OneEuroFilter2D
+    {
+        private readonly double _minCutoff, _beta, _dCutoff;
+        private bool _init;
+        private double _tPrev;
+        private double _xPrev, _yPrev, _dxPrev, _dyPrev;
+
+        public OneEuroFilter2D(double minCutoff, double beta, double dCutoff)
+        {
+            _minCutoff = minCutoff;
+            _beta = beta;
+            _dCutoff = dCutoff;
+        }
+
+        public void Reset()
+        {
+            _init = false;
+            _dxPrev = _dyPrev = 0;
+        }
+
+        public (double X, double Y) Filter(double x, double y, double t)
+        {
+            if (!_init)
+            {
+                _init = true;
+                _tPrev = t;
+                _xPrev = x;
+                _yPrev = y;
+                _dxPrev = _dyPrev = 0;
+                return (x, y);
+            }
+            double dt = t - _tPrev;
+            if (dt <= 1e-6) return (_xPrev, _yPrev);
+            if (dt > 0.25) dt = 0.25; // после долгой паузы не разгоняем производную
+
+            double dx = (x - _xPrev) / dt;
+            double dy = (y - _yPrev) / dt;
+            double aD = Alpha(_dCutoff, dt);
+            _dxPrev += aD * (dx - _dxPrev);
+            _dyPrev += aD * (dy - _dyPrev);
+
+            double speed = Math.Sqrt(_dxPrev * _dxPrev + _dyPrev * _dyPrev);
+            double cutoff = _minCutoff + _beta * speed;
+            double a = Alpha(cutoff, dt);
+            _xPrev += a * (x - _xPrev);
+            _yPrev += a * (y - _yPrev);
+            _tPrev = t;
+            return (_xPrev, _yPrev);
+        }
+
+        private static double Alpha(double cutoff, double dt)
+        {
+            double tau = 1.0 / (2.0 * Math.PI * cutoff);
+            return 1.0 / (1.0 + tau / dt);
+        }
     }
 
     public void Dispose()
