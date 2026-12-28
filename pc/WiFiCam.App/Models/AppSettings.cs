@@ -33,6 +33,9 @@ public sealed class AppSettings
     /// <summary>Сигналограмма голоса поверх обычного видео с камеры (вкладка «Сигналограмма»).</summary>
     public SignalgramSettings Signalgram { get; set; } = new();
 
+    /// <summary>Рисование жестами (три пальца вместе) поверх видео.</summary>
+    public DrawingSettings Drawing { get; set; } = new();
+
     // ------------------------------------------------------------ экономия батареи
 
     /// <summary>Реагировать на низкий заряд и перегрев телефона (вкладка «Экономия батареи»).</summary>
@@ -97,6 +100,8 @@ public sealed class AppSettings
         Shutter.Normalize();
         Signalgram ??= new SignalgramSettings();
         Signalgram.Normalize();
+        Drawing ??= new DrawingSettings();
+        Drawing.Normalize();
 
         LowBatteryPercent = Math.Clamp(LowBatteryPercent, 5, 50);
         OverheatTempC = Math.Clamp(OverheatTempC, 35, 60);

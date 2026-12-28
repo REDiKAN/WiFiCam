@@ -104,6 +104,7 @@ public partial class MainWindow : Window
         InitStats();
         InitTray();
         InitShutter();
+        InitDrawing();
         BtnMirror.IsChecked = _pipeline.Mirror;
         Housekeeping();
         if (_settings.AutoUpdate) _ = CheckUpdatesAsync();
@@ -546,6 +547,7 @@ public partial class MainWindow : Window
             UpdateStatsUi();
             UpdateRecordingUi();
             UpdateShutterUi();
+            UpdateDrawingUi();
             RefreshUpdateStatusText();
             if (!_exposureSupported)
             {
@@ -790,6 +792,8 @@ public partial class MainWindow : Window
         StopRecordingQuietly();
         try { _recorder.Dispose(); } catch { }
         UninitShutter();
+        try { _handDrawing?.Dispose(); } catch { }
+        _handDrawing = null;
         try { _pipeline.Dispose(); } catch { }
         try { _micMeter.Dispose(); } catch { }
         try { _overlayMicMeter.Dispose(); } catch { }

@@ -14,7 +14,7 @@ using WiFiCam.Services;
 
 namespace WiFiCam;
 
-/// <summary>Окно настроек с вкладками: Общие, Оверлеи, Шторка, Сигналограмма, Экономия батареи, Звук, Обновления, Локализация, Темы.</summary>
+/// <summary>Окно настроек с вкладками: Общие, Оверлеи, Шторка, Сигналограмма, Рисование, Экономия батареи, Звук, Обновления, Локализация, Темы.</summary>
 public partial class SettingsWindow : Window
 {
     private const int PreviewW = 384;
@@ -35,6 +35,7 @@ public partial class SettingsWindow : Window
     private string _shutterBgPath = "";
     private SignalgramColors _shutterColors = new();
     private SignalgramColors _voiceColors = new();
+    private string _drawingColor = DrawingSettings.DefaultColor;
     private long _lastPreviewFrameId = -1;
     private bool _noSignalShown;
     private bool _closed;
@@ -50,6 +51,7 @@ public partial class SettingsWindow : Window
         PreviewImage.Source = _previewBitmap;
         ShutterPreviewImage.Source = _previewBitmap;
         VoicePreviewImage.Source = _previewBitmap;
+        DrawingPreviewImage.Source = _previewBitmap;
 
         Loc.ApplyToWindow(this);
         _main.UpdateStateChanged += OnUpdateStateChanged;
@@ -62,6 +64,7 @@ public partial class SettingsWindow : Window
         LoadOverlayFromSettings();
         LoadShutterFromSettings();
         LoadSignalgramFromSettings();
+        LoadDrawingFromSettings();
         LoadPowerFromSettings();
         LoadSoundFromSettings();
         LoadUpdatesFromSettings();
@@ -98,6 +101,7 @@ public partial class SettingsWindow : Window
         TabOverlay.IsChecked = tab == "overlay";
         TabShutter.IsChecked = tab == "shutter";
         TabSignalgram.IsChecked = tab == "signalgram";
+        TabDrawing.IsChecked = tab == "drawing";
         TabPower.IsChecked = tab == "power";
         TabSound.IsChecked = tab == "sound";
         TabUpdates.IsChecked = tab == "updates";
@@ -108,6 +112,7 @@ public partial class SettingsWindow : Window
         OverlayPanel.Visibility = tab == "overlay" ? Visibility.Visible : Visibility.Collapsed;
         ShutterPanel.Visibility = tab == "shutter" ? Visibility.Visible : Visibility.Collapsed;
         SignalgramPanel.Visibility = tab == "signalgram" ? Visibility.Visible : Visibility.Collapsed;
+        DrawingPanel.Visibility = tab == "drawing" ? Visibility.Visible : Visibility.Collapsed;
         PowerPanel.Visibility = tab == "power" ? Visibility.Visible : Visibility.Collapsed;
         SoundPanel.Visibility = tab == "sound" ? Visibility.Visible : Visibility.Collapsed;
         UpdatesPanel.Visibility = tab == "updates" ? Visibility.Visible : Visibility.Collapsed;
@@ -131,6 +136,15 @@ public partial class SettingsWindow : Window
         {
             RenderSignalgramPreview();
         }
+        else if (tab == "drawing")
+        {
+            bool prev = _loading;
+            _loading = true;
+            try { LoadDrawingFromSettings(); } finally { _loading = prev; }
+            _lastPreviewFrameId = -1;
+            RenderPreview();
+            UpdateDrawingStatus();
+        }
         else if (tab == "power")
         {
             UpdatePowerMonitorUi();
@@ -153,6 +167,7 @@ public partial class SettingsWindow : Window
     private void TabOverlay_Click(object sender, RoutedEventArgs e) => SelectTab("overlay");
     private void TabShutter_Click(object sender, RoutedEventArgs e) => SelectTab("shutter");
     private void TabSignalgram_Click(object sender, RoutedEventArgs e) => SelectTab("signalgram");
+    private void TabDrawing_Click(object sender, RoutedEventArgs e) => SelectTab("drawing");
     private void TabPower_Click(object sender, RoutedEventArgs e) => SelectTab("power");
     private void TabSound_Click(object sender, RoutedEventArgs e) => SelectTab("sound");
     private void TabUpdates_Click(object sender, RoutedEventArgs e) => SelectTab("updates");
@@ -1016,6 +1031,7 @@ public partial class SettingsWindow : Window
             RefreshVoiceMicList(SelectedVoiceMicName.Length > 0 ? SelectedVoiceMicName : S.Signalgram.MicDeviceName);
             if (ShutterPanel.Visibility == Visibility.Visible) RenderShutterPreview();
             if (SignalgramPanel.Visibility == Visibility.Visible) RenderSignalgramPreview();
+            UpdateDrawingStatus();
             if (ThemesPanelScroll.Visibility == Visibility.Visible) BuildThemeCards();
         }));
     }
@@ -1288,11 +1304,86 @@ public partial class SettingsWindow : Window
         ApplySignalgram();
     }
 
+    // ============================================================ вкладка «Рисование» (жесты)
+
+    private void LoadDrawingFromSettings()
+    {
+        var d = S.Drawing;
+        _drawingColor = d.Color ?? DrawingSettings.DefaultColor;
+        DrawingEnabledCheck.IsChecked = d.Enabled;
+        SetSlider(DrawingThicknessSlider, d.Thickness);
+        UpdateDrawingColorUi();
+        UpdateDrawingValueLabels();
+        UpdateDrawingStatus();
+    }
+
+    private void UpdateDrawingColorUi() => StyleColorButton(DrawingColorBtn, _drawingColor);
+
+    private void UpdateDrawingValueLabels()
+    {
+        DrawingThicknessVal.Text = $"{DrawingThicknessSlider.Value:0} px";
+    }
+
+    private void Drawing_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        UpdateDrawingValueLabels();
+        _main.ApplyDrawingSettings(BuildDrawingFromControls());
+        UpdateDrawingStatus();
+    }
+
+    private DrawingSettings BuildDrawingFromControls()
+    {
+        var d = new DrawingSettings
+        {
+            Enabled = DrawingEnabledCheck.IsChecked == true,
+            Color = _drawingColor,
+            Thickness = DrawingThicknessSlider.Value
+        };
+        d.Normalize();
+        return d;
+    }
+
+    private void BtnDrawingColor_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        string? picked = PickColor(_drawingColor);
+        if (picked == null) return;
+        _drawingColor = picked;
+        UpdateDrawingColorUi();
+        _main.ApplyDrawingSettings(BuildDrawingFromControls());
+    }
+
+    private void BtnDrawingUndo_Click(object sender, RoutedEventArgs e)
+    {
+        _main.DrawingUndo();
+        UpdateDrawingStatus();
+    }
+
+    private void BtnDrawingClear_Click(object sender, RoutedEventArgs e)
+    {
+        _main.DrawingClear();
+        UpdateDrawingStatus();
+    }
+
+    private void UpdateDrawingStatus()
+    {
+        if (DrawingStatusText == null) return;
+        string st = _main.DrawingStatus ?? "";
+        const string errPrefix = "Ошибка модели распознавания рук: ";
+        string text = st.StartsWith(errPrefix, StringComparison.Ordinal)
+            ? Loc.T("Ошибка модели распознавания рук") + ": " + st.Substring(errPrefix.Length)
+            : Loc.T(st);
+        int strokes = _main.DrawingStrokeCount;
+        if (strokes > 0) text += "  ·  " + Loc.F("Линий: {0}", strokes);
+        if (DrawingStatusText.Text != text) DrawingStatusText.Text = text;
+    }
+
     // ============================================================ живой предпросмотр и таймеры
 
     private void PreviewTimer_Tick(object? sender, EventArgs e)
     {
-        if (OverlayPanel.Visibility == Visibility.Visible)
+        if (OverlayPanel.Visibility == Visibility.Visible || DrawingPanel.Visibility == Visibility.Visible)
         {
             long fid = _main.Pipeline.FrameId;
             if (fid == _lastPreviewFrameId) return;
@@ -1315,6 +1406,7 @@ public partial class SettingsWindow : Window
         if (GeneralPanel.Visibility == Visibility.Visible) UpdateSecurityUi();
         if (PowerPanel.Visibility == Visibility.Visible) UpdatePowerMonitorUi();
         if (SoundPanel.Visibility == Visibility.Visible) UpdateSoundUi();
+        if (DrawingPanel.Visibility == Visibility.Visible) UpdateDrawingStatus();
     }
 
     private void RenderPreview()

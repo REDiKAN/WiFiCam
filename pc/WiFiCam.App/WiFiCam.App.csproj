@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <PackageReference Include="FFmpeg.AutoGen" Version="8.1.0" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
   </ItemGroup>
 
   <!-- WinForms нужен только для значка в трее (NotifyIcon); его глобальные using конфликтуют с WPF. -->
@@ -30,6 +31,13 @@
 
   <ItemGroup>
     <Content Include="Assets\app.ico" CopyToOutputDirectory="PreserveNewest" Link="app.ico" />
+    <!-- Модели распознавания кисти (MediaPipe Hands через OpenCV Zoo, Apache 2.0) для рисования жестами -->
+    <None Include="Assets\Models\*.onnx" CopyToOutputDirectory="PreserveNewest">
+      <Link>Models\%(Filename)%(Extension)</Link>
+    </None>
+    <None Include="Assets\Models\LICENSE.txt" CopyToOutputDirectory="PreserveNewest">
+      <Link>Models\LICENSE.txt</Link>
+    </None>
   </ItemGroup>
 
   <ItemGroup>

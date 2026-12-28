@@ -317,6 +317,18 @@
                                 <ToggleButton x:Name="BtnRecord" Content="Запись" Margin="0,8,0,0" IsEnabled="False"
                                               ToolTip="Записать видео (с оверлеями) в MJPEG AVI: папка «Видео\WiFiCam», 1280×720, 30 к/с"
                                               Style="{StaticResource PillToggle}" Click="BtnRecord_Click"/>
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ToggleButton x:Name="BtnDraw" Grid.Column="0" Content="Рисование"
+                                                  ToolTip="Рисовать жестами: соедините три пальца вместе — ставится точка; разведите пальцы, подвигайте рукой и снова соедините три пальца — появится линия. Настройки — в «Настройки… → Рисование»."
+                                                  Style="{StaticResource PillToggle}" Click="BtnDraw_Click"/>
+                                    <Button x:Name="BtnDrawClear" Grid.Column="2" Content="Очистить" IsEnabled="False"
+                                            ToolTip="Очистить рисунок" Style="{StaticResource PillButton}" Click="BtnDrawClear_Click"/>
+                                </Grid>
                             </StackPanel>
                         </Border>
 

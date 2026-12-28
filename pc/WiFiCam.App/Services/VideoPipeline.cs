@@ -20,6 +20,7 @@ public sealed unsafe class VideoPipeline : IDisposable
     private readonly OverlaySignalgramRenderer _overlaySigRenderer = new();
     private volatile SignalgramSettings _overlaySig = new(); // сигналограмма поверх обычного видео (копия)
     private volatile MicrophoneMeter? _overlaySigMeter;
+    private volatile HandDrawingService? _handDrawing; // рисование жестами поверх видео
 
     /// <summary>Режим паузы (экономия батареи): входящие видеокадры отбрасываются, превью и камера остаются чёрными.</summary>
     public volatile bool DropVideo;
@@ -114,6 +115,9 @@ public sealed unsafe class VideoPipeline : IDisposable
 
     /// <summary>Источник данных сигналограммы голоса поверх обычного видео (микрофон ПК).</summary>
     public void SetSignalgramMeter(MicrophoneMeter? meter) => _overlaySigMeter = meter;
+
+    /// <summary>Рисование жестами поверх видео (накладывается на итоговый кадр после оверлеев и Ч/Б).</summary>
+    public void SetHandDrawing(HandDrawingService? service) => _handDrawing = service;
 
     /// <summary>Собственная ориентация кадра от телефона: 0 или 180 градусов (из STATUS).</summary>
     public int PhoneRotation
@@ -267,6 +271,8 @@ public sealed unsafe class VideoPipeline : IDisposable
                 // Ч/Б: обнуляем цветоразностные плоскости (U=V=128) — весь кадр становится чёрно-белым.
                 if (overlays.BlackAndWhite)
                     Array.Fill(_nv12, (byte)128, w * h, w * h / 2);
+                // Рисование жестами — поверх всего кадра (остаётся цветным даже в Ч/Б).
+                _handDrawing?.ApplyToFrame(_nv12, w, h);
             }
 
             _width = w;
