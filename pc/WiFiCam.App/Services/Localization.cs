@@ -364,6 +364,17 @@ public static class Loc
         ["Поворот"] = "Rotation",
         ["Положение — центр сигналограммы в процентах кадра; размер — ширина в процентах ширины кадра; поворот — по часовой стрелке."] = "Position is the visualizer center as a percentage of the frame; size is its width as a percentage of frame width; rotation is clockwise.",
 
+        // ---- Вкладка «Сигналограмма» (поверх обычного видео) ----
+        ["Сигналограмма"] = "Visualizer",
+        ["СИГНАЛОГРАММА ГОЛОСА ПОВЕРХ ВИДЕО"] = "VOICE VISUALIZER OVER VIDEO",
+        ["Показывать сигналограмму голоса поверх видео с камеры"] = "Show the voice visualizer on top of the camera video",
+        ["Сигналограмма накладывается поверх обычного кадра с камеры — в превью, виртуальной камере, снимке и записи (как оверлей). При включённой шторке показывается экран шторки со своей сигналограммой из вкладки «Шторка»."] = "The visualizer is drawn on top of the regular camera frame — in the preview, virtual camera, snapshots and recordings (like an overlay). While the shutter is on, the shutter screen with its own visualizer from the Shutter tab is shown.",
+        ["МИКРОФОН"] = "MICROPHONE",
+        ["Сигнал берётся с выбранного микрофона ПК; визуализация отображается на видео и в предпросмотре."] = "Audio is captured from the selected PC microphone; the visualizer is shown on the video and in the preview.",
+        ["ВИД СИГНАЛОГРАММЫ"] = "VISUALIZER STYLE",
+        ["При включённой шторке оверлеи и эта сигналограмма скрываются; на экране шторки используется своя сигналограмма (вкладка «Шторка»)."] = "While the shutter is on, overlays and this visualizer are hidden; the shutter screen uses its own visualizer (Shutter tab).",
+        ["При включённой сигналограмме и подключённом телефоне предпросмотр показывает её поверх живого кадра с камеры. Если сигналограмма выключена или телефон не подключён — она показывается на тёмном фоне."] = "With the visualizer enabled and a phone connected, the preview shows it over the live camera frame. If the visualizer is off or no phone is connected, it is shown on a dark background.",
+
         ["ЭКОНОМИЯ БАТАРЕИ И ЗАЩИТА ОТ ПЕРЕГРЕВА"] = "BATTERY SAVER & OVERHEAT PROTECTION",
         ["Реагировать на низкий заряд и перегрев телефона"] = "React to low phone battery and overheating",
         ["Телефон сообщает заряд, зарядку, температуру батареи и тепловой статус Android (нужна версия приложения на телефоне 1.4.0). Действия выполняются на ПК автоматически; когда заряд и температура восстановятся, обычный режим вернётся сам."] = "The phone reports its battery level, charging state, battery temperature and Android thermal status (phone app 1.4.0 or newer is required). Actions are applied on the PC automatically; the normal mode returns once the battery and temperature recover.",

@@ -66,7 +66,7 @@
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="18,9"/>
             <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="FontSize" Value="13.5"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -332,21 +332,23 @@
         <!-- Вкладки -->
         <WrapPanel Orientation="Horizontal" Margin="0,0,0,6">
             <ToggleButton x:Name="TabGeneral" Content="Общие" Style="{StaticResource TabToggle}"
-                          Padding="16,8" Margin="0,0,8,6" Click="TabGeneral_Click"/>
+                          Padding="11,8" Margin="0,0,5,6" Click="TabGeneral_Click"/>
             <ToggleButton x:Name="TabOverlay" Content="Оверлеи" Style="{StaticResource TabToggle}"
-                          Padding="16,8" Margin="0,0,8,6" Click="TabOverlay_Click"/>
+                          Padding="11,8" Margin="0,0,5,6" Click="TabOverlay_Click"/>
             <ToggleButton x:Name="TabShutter" Content="Шторка" Style="{StaticResource TabToggle}"
-                          Padding="16,8" Margin="0,0,8,6" Click="TabShutter_Click"/>
+                          Padding="11,8" Margin="0,0,5,6" Click="TabShutter_Click"/>
+            <ToggleButton x:Name="TabSignalgram" Content="Сигналограмма" Style="{StaticResource TabToggle}"
+                          Padding="11,8" Margin="0,0,5,6" Click="TabSignalgram_Click"/>
             <ToggleButton x:Name="TabPower" Content="Экономия батареи" Style="{StaticResource TabToggle}"
-                          Padding="16,8" Margin="0,0,8,6" Click="TabPower_Click"/>
+                          Padding="11,8" Margin="0,0,5,6" Click="TabPower_Click"/>
             <ToggleButton x:Name="TabSound" Content="Звук" Style="{StaticResource TabToggle}"
-                          Padding="16,8" Margin="0,0,8,6" Click="TabSound_Click"/>
+                          Padding="11,8" Margin="0,0,5,6" Click="TabSound_Click"/>
             <ToggleButton x:Name="TabUpdates" Content="Обновления" Style="{StaticResource TabToggle}"
-                          Padding="16,8" Margin="0,0,8,6" Click="TabUpdates_Click"/>
+                          Padding="11,8" Margin="0,0,5,6" Click="TabUpdates_Click"/>
             <ToggleButton x:Name="TabLocale" Content="Локализация" Style="{StaticResource TabToggle}"
-                          Padding="16,8" Margin="0,0,8,6" Click="TabLocale_Click"/>
+                          Padding="11,8" Margin="0,0,5,6" Click="TabLocale_Click"/>
             <ToggleButton x:Name="TabThemes" Content="Темы" Style="{StaticResource TabToggle}"
-                          Padding="16,8" Margin="0,0,8,6" Click="TabThemes_Click"/>
+                          Padding="11,8" Margin="0,0,5,6" Click="TabThemes_Click"/>
         </WrapPanel>
 
         <Grid Grid.Row="1">
@@ -870,6 +872,135 @@
                     <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
                                Margin="2,8,0,0" LineHeight="16"
                                Text="Пока шторка выключена, предпросмотр показывает, как будет выглядеть экран при включении; таймер в нём — 00:00:00."/>
+                </StackPanel>
+            </Grid>
+
+            <!-- ============================ Вкладка «Сигналограмма» ============================ -->
+            <Grid x:Name="SignalgramPanel" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="392"/>
+                </Grid.ColumnDefinitions>
+
+                <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0">
+                    <StackPanel Margin="0,0,4,0">
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="СИГНАЛОГРАММА ГОЛОСА ПОВЕРХ ВИДЕО" Style="{StaticResource SectionTitle}"/>
+                                <CheckBox x:Name="VoiceEnabledCheck" Content="Показывать сигналограмму голоса поверх видео с камеры"
+                                          Style="{StaticResource DarkCheck}" Margin="0,2,0,0" Click="Voice_Changed"/>
+                                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
+                                           Margin="0,8,0,0" LineHeight="16"
+                                           Text="Сигналограмма накладывается поверх обычного кадра с камеры — в превью, виртуальной камере, снимке и записи (как оверлей). При включённой шторке показывается экран шторки со своей сигналограммой из вкладки «Шторка»."/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="МИКРОФОН" Style="{StaticResource SectionTitle}"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="VoiceMicCombo" Style="{StaticResource DarkCombo}" SelectionChanged="Voice_Changed"/>
+                                    <Button x:Name="VoiceMicRefreshBtn" Grid.Column="1" Content="Обновить" Style="{StaticResource PillButton}"
+                                            Margin="8,0,0,0" Click="BtnVoiceRefreshMics_Click"/>
+                                </Grid>
+                                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
+                                           Margin="0,8,0,0" LineHeight="16"
+                                           Text="Сигнал берётся с выбранного микрофона ПК; визуализация отображается на видео и в предпросмотре."/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="ВИД СИГНАЛОГРАММЫ" Style="{StaticResource SectionTitle}"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ToggleButton x:Name="VoicePresetBars" Grid.Column="0" Content="Спектр" IsChecked="True"
+                                                  Style="{StaticResource PillToggle}" Click="VoicePreset_Click"/>
+                                    <ToggleButton x:Name="VoicePresetWave" Grid.Column="2" Content="Волна"
+                                                  Style="{StaticResource PillToggle}" Click="VoicePreset_Click"/>
+                                    <ToggleButton x:Name="VoicePresetPulse" Grid.Column="4" Content="Пульс"
+                                                  Style="{StaticResource PillToggle}" Click="VoicePreset_Click"/>
+                                </Grid>
+                                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
+                                           Margin="0,8,0,0" LineHeight="16"
+                                           Text="Спектр — столбики по частотам; Волна — осциллограмма; Пульс — радиальные столбики по кругу."/>
+                                <TextBlock Text="Положение и поворот" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,12,0,4"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="64"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="X" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+                                    <Slider x:Name="VoiceXSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Minimum="0" Maximum="100"
+                                            Value="50" ValueChanged="Voice_Changed"/>
+                                    <TextBlock x:Name="VoiceXVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="50%"/>
+                                </Grid>
+                                <Grid Margin="0,4,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="64"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Y" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+                                    <Slider x:Name="VoiceYSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Minimum="0" Maximum="100"
+                                            Value="84" ValueChanged="Voice_Changed"/>
+                                    <TextBlock x:Name="VoiceYVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="84%"/>
+                                </Grid>
+                                <Grid Margin="0,4,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="64"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Размер" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+                                    <Slider x:Name="VoiceSizeSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Minimum="5" Maximum="100"
+                                            Value="35" ValueChanged="Voice_Changed"/>
+                                    <TextBlock x:Name="VoiceSizeVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="35%"/>
+                                </Grid>
+                                <Grid Margin="0,4,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="64"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Поворот" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+                                    <Slider x:Name="VoiceRotSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Minimum="0" Maximum="360"
+                                            TickFrequency="5" SmallChange="5" LargeChange="15" Value="0" ValueChanged="Voice_Changed"/>
+                                    <TextBlock x:Name="VoiceRotVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="0°"/>
+                                </Grid>
+                                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
+                                           Margin="0,8,0,0" LineHeight="16"
+                                           Text="Положение — центр сигналограммы в процентах кадра; размер — ширина в процентах ширины кадра; поворот — по часовой стрелке."/>
+                                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
+                                           Margin="0,8,0,0" LineHeight="16"
+                                           Text="При включённой шторке оверлеи и эта сигналограмма скрываются; на экране шторки используется своя сигналограмма (вкладка «Шторка»)."/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- Живой предпросмотр -->
+                <StackPanel Grid.Column="1" Margin="8,0,0,0">
+                    <Border Background="{DynamicResource PreviewBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
+                            CornerRadius="10" ClipToBounds="True" Height="219">
+                        <Image x:Name="VoicePreviewImage" Stretch="Uniform"/>
+                    </Border>
+                    <TextBlock Text="Предпросмотр — как в виртуальной камере (Discord)" Foreground="{DynamicResource MutedBrush}"
+                               FontSize="12" Margin="2,8,0,0"/>
+                    <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
+                               Margin="2,8,0,0" LineHeight="16"
+                               Text="При включённой сигналограмме и подключённом телефоне предпросмотр показывает её поверх живого кадра с камеры. Если сигналограмма выключена или телефон не подключён — она показывается на тёмном фоне."/>
                 </StackPanel>
             </Grid>
 

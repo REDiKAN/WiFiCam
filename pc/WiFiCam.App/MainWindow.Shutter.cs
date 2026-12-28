@@ -108,12 +108,12 @@ public partial class MainWindow
         _settings.Shutter = settings.Clone();
         _settingsService.Save(_settings);
         _pipeline.SetShutterSettings(_settings.Shutter);
-        UpdateMicrophoneMeter();
+        UpdateMicrophoneMeters();
         UpdateShutterUi();
     }
 
-    /// <summary>Захват микрофона нужен только при включённой сигналограмме голоса.</summary>
-    private void UpdateMicrophoneMeter()
+    /// <summary>Захват микрофонов нужен только при включённых сигналограммах (шторки и/или поверх видео).</summary>
+    private void UpdateMicrophoneMeters()
     {
         try
         {
@@ -121,6 +121,11 @@ public partial class MainWindow
                 _micMeter.Start(_settings.Shutter.MicDeviceName);
             else
                 _micMeter.Stop();
+
+            if (_settings.Signalgram.Enabled)
+                _overlayMicMeter.Start(_settings.Signalgram.MicDeviceName);
+            else
+                _overlayMicMeter.Stop();
         }
         catch (Exception ex)
         {

@@ -12,7 +12,7 @@ using WiFiCam.Services;
 
 namespace WiFiCam;
 
-/// <summary>Окно настроек с вкладками: Общие, Оверлеи, Шторка, Экономия батареи, Звук, Обновления, Локализация, Темы.</summary>
+/// <summary>Окно настроек с вкладками: Общие, Оверлеи, Шторка, Сигналограмма, Экономия батареи, Звук, Обновления, Локализация, Темы.</summary>
 public partial class SettingsWindow : Window
 {
     private const int PreviewW = 384;
@@ -26,6 +26,7 @@ public partial class SettingsWindow : Window
     private readonly DispatcherTimer _previewTimer;
     private readonly DispatcherTimer _statusTimer;
     private readonly ShutterRenderer _shutterPreview = new();
+    private readonly ShutterRenderer _voiceFallbackPreview = new();
     private bool _loading = true;
     private string _framePath = "";
     private string _wmImagePath = "";
@@ -44,6 +45,7 @@ public partial class SettingsWindow : Window
         _previewBitmap = new WriteableBitmap(PreviewW, PreviewH, 96, 96, PixelFormats.Bgra32, null);
         PreviewImage.Source = _previewBitmap;
         ShutterPreviewImage.Source = _previewBitmap;
+        VoicePreviewImage.Source = _previewBitmap;
 
         Loc.ApplyToWindow(this);
         _main.UpdateStateChanged += OnUpdateStateChanged;
@@ -55,6 +57,7 @@ public partial class SettingsWindow : Window
         LoadSecurityFromSettings();
         LoadOverlayFromSettings();
         LoadShutterFromSettings();
+        LoadSignalgramFromSettings();
         LoadPowerFromSettings();
         LoadSoundFromSettings();
         LoadUpdatesFromSettings();
@@ -79,6 +82,7 @@ public partial class SettingsWindow : Window
             ThemeManager.ThemeChanged -= OnThemeChanged;
             Loc.LanguageChanged -= OnLanguageChanged;
             try { _shutterPreview.Dispose(); } catch { }
+            try { _voiceFallbackPreview.Dispose(); } catch { }
         };
     }
 
@@ -89,6 +93,7 @@ public partial class SettingsWindow : Window
         TabGeneral.IsChecked = tab == "general";
         TabOverlay.IsChecked = tab == "overlay";
         TabShutter.IsChecked = tab == "shutter";
+        TabSignalgram.IsChecked = tab == "signalgram";
         TabPower.IsChecked = tab == "power";
         TabSound.IsChecked = tab == "sound";
         TabUpdates.IsChecked = tab == "updates";
@@ -98,6 +103,7 @@ public partial class SettingsWindow : Window
         GeneralPanel.Visibility = tab == "general" ? Visibility.Visible : Visibility.Collapsed;
         OverlayPanel.Visibility = tab == "overlay" ? Visibility.Visible : Visibility.Collapsed;
         ShutterPanel.Visibility = tab == "shutter" ? Visibility.Visible : Visibility.Collapsed;
+        SignalgramPanel.Visibility = tab == "signalgram" ? Visibility.Visible : Visibility.Collapsed;
         PowerPanel.Visibility = tab == "power" ? Visibility.Visible : Visibility.Collapsed;
         SoundPanel.Visibility = tab == "sound" ? Visibility.Visible : Visibility.Collapsed;
         UpdatesPanel.Visibility = tab == "updates" ? Visibility.Visible : Visibility.Collapsed;
@@ -116,6 +122,10 @@ public partial class SettingsWindow : Window
         else if (tab == "shutter")
         {
             RenderShutterPreview();
+        }
+        else if (tab == "signalgram")
+        {
+            RenderSignalgramPreview();
         }
         else if (tab == "power")
         {
@@ -138,6 +148,7 @@ public partial class SettingsWindow : Window
     private void TabGeneral_Click(object sender, RoutedEventArgs e) => SelectTab("general");
     private void TabOverlay_Click(object sender, RoutedEventArgs e) => SelectTab("overlay");
     private void TabShutter_Click(object sender, RoutedEventArgs e) => SelectTab("shutter");
+    private void TabSignalgram_Click(object sender, RoutedEventArgs e) => SelectTab("signalgram");
     private void TabPower_Click(object sender, RoutedEventArgs e) => SelectTab("power");
     private void TabSound_Click(object sender, RoutedEventArgs e) => SelectTab("sound");
     private void TabUpdates_Click(object sender, RoutedEventArgs e) => SelectTab("updates");
@@ -435,33 +446,39 @@ public partial class SettingsWindow : Window
         SigRotVal.Text = $"{SigRotSlider.Value:0}°";
     }
 
-    /// <summary>Заполняет список микрофонов ПК (waveIn) и выбирает сохранённый или первый доступный.</summary>
-    private void RefreshMicList(string? wantName)
+    /// <summary>Список микрофонов для сигналограммы на экране шторки.</summary>
+    private void RefreshMicList(string? wantName) => FillMicCombo(ShutterMicCombo, wantName);
+
+    /// <summary>Список микрофонов для сигналограммы поверх обычного видео.</summary>
+    private void RefreshVoiceMicList(string? wantName) => FillMicCombo(VoiceMicCombo, wantName);
+
+    /// <summary>Заполняет выпадающий список микрофонов ПК (waveIn) и выбирает сохранённый или первый доступный.</summary>
+    private void FillMicCombo(ComboBox combo, string? wantName)
     {
         var devices = MicrophoneMeter.GetDevices();
         bool prev = _loading;
         _loading = true;
         try
         {
-            ShutterMicCombo.Items.Clear();
+            combo.Items.Clear();
             string wanted = (wantName ?? "").Trim();
             ComboBoxItem? selected = null;
             foreach (var d in devices)
             {
                 var item = new ComboBoxItem { Content = d.Name, Tag = d.Name };
-                ShutterMicCombo.Items.Add(item);
+                combo.Items.Add(item);
                 if (selected == null && wanted.Length > 0 &&
                     string.Equals(d.Name, wanted, StringComparison.OrdinalIgnoreCase))
                     selected = item;
             }
             if (devices.Count == 0)
             {
-                ShutterMicCombo.Items.Add(new ComboBoxItem { Content = Loc.T("Микрофоны не найдены"), Tag = "", IsEnabled = false });
-                ShutterMicCombo.SelectedIndex = 0;
+                combo.Items.Add(new ComboBoxItem { Content = Loc.T("Микрофоны не найдены"), Tag = "", IsEnabled = false });
+                combo.SelectedIndex = 0;
             }
             else
             {
-                ShutterMicCombo.SelectedItem = selected ?? ShutterMicCombo.Items[0];
+                combo.SelectedItem = selected ?? combo.Items[0];
             }
         }
         finally
@@ -472,6 +489,136 @@ public partial class SettingsWindow : Window
 
     private string SelectedMicName =>
         (ShutterMicCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+
+    // ============================================================ вкладка «Сигналограмма» (поверх обычного видео)
+
+    private void LoadSignalgramFromSettings()
+    {
+        var sg = S.Signalgram;
+        VoiceEnabledCheck.IsChecked = sg.Enabled;
+        SetSlider(VoiceXSlider, sg.X);
+        SetSlider(VoiceYSlider, sg.Y);
+        SetSlider(VoiceSizeSlider, sg.Size);
+        SetSlider(VoiceRotSlider, sg.Rotation);
+        VoicePresetBars.IsChecked = sg.Preset == "bars";
+        VoicePresetWave.IsChecked = sg.Preset == "wave";
+        VoicePresetPulse.IsChecked = sg.Preset == "pulse";
+        RefreshVoiceMicList(sg.MicDeviceName);
+        UpdateVoiceValueLabels();
+    }
+
+    private void UpdateVoiceValueLabels()
+    {
+        VoiceXVal.Text = $"{VoiceXSlider.Value:0}%";
+        VoiceYVal.Text = $"{VoiceYSlider.Value:0}%";
+        VoiceSizeVal.Text = $"{VoiceSizeSlider.Value:0}%";
+        VoiceRotVal.Text = $"{VoiceRotSlider.Value:0}°";
+    }
+
+    private string SelectedVoiceMicName =>
+        (VoiceMicCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+
+    /// <summary>Обработчик изменений на вкладке «Сигналограмма» (Click/ValueChanged/SelectionChanged).</summary>
+    private void Voice_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        UpdateVoiceValueLabels();
+        ApplySignalgram();
+    }
+
+    private void VoicePreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        bool prev = _loading;
+        _loading = true;
+        try
+        {
+            VoicePresetBars.IsChecked = ReferenceEquals(sender, VoicePresetBars);
+            VoicePresetWave.IsChecked = ReferenceEquals(sender, VoicePresetWave);
+            VoicePresetPulse.IsChecked = ReferenceEquals(sender, VoicePresetPulse);
+        }
+        finally
+        {
+            _loading = prev;
+        }
+        ApplySignalgram();
+    }
+
+    private void BtnVoiceRefreshMics_Click(object sender, RoutedEventArgs e)
+    {
+        string current = SelectedVoiceMicName;
+        if (current.Length == 0) current = S.Signalgram.MicDeviceName ?? "";
+        RefreshVoiceMicList(current);
+        ApplySignalgram();
+    }
+
+    private void ApplySignalgram()
+    {
+        if (_loading) return;
+        _main.ApplySignalgramSettings(BuildSignalgramFromControls());
+    }
+
+    private SignalgramSettings BuildSignalgramFromControls()
+    {
+        var sg = new SignalgramSettings
+        {
+            Enabled = VoiceEnabledCheck.IsChecked == true,
+            MicDeviceName = SelectedVoiceMicName,
+            Preset = VoicePresetWave.IsChecked == true ? "wave" : VoicePresetPulse.IsChecked == true ? "pulse" : "bars",
+            X = VoiceXSlider.Value,
+            Y = VoiceYSlider.Value,
+            Size = VoiceSizeSlider.Value,
+            Rotation = VoiceRotSlider.Value
+        };
+        sg.Normalize();
+        return sg;
+    }
+
+    /// <summary>
+    /// Предпросмотр сигналограммы поверх видео: при включённой сигналограмме и наличии кадров — живой кадр из
+    /// конвейера (с сигналограммой и оверлеями), иначе — сигналограмма на тёмном фоне.
+    /// </summary>
+    private void RenderSignalgramPreview()
+    {
+        var cfg = BuildSignalgramFromControls();
+        bool live = false;
+        bool hasFrame = _main.Pipeline.HasFrame;
+        _previewBitmap.Lock();
+        try
+        {
+            if (cfg.Enabled && hasFrame)
+            {
+                try
+                {
+                    live = _main.Pipeline.DrawPreview(_previewBitmap.BackBuffer, _previewBitmap.BackBufferStride, PreviewW, PreviewH);
+                }
+                catch
+                {
+                    live = false;
+                }
+            }
+            if (!live)
+            {
+                var sh = new ShutterSettings
+                {
+                    ShowSignalgram = true,
+                    SignalgramPreset = cfg.Preset,
+                    SignalgramX = cfg.X,
+                    SignalgramY = cfg.Y,
+                    SignalgramSize = cfg.Size,
+                    SignalgramRotation = cfg.Rotation
+                };
+                sh.Normalize();
+                _voiceFallbackPreview.RenderBgra(_previewBitmap.BackBuffer, _previewBitmap.BackBufferStride,
+                    PreviewW, PreviewH, sh, TimeSpan.Zero, _main.OverlayMicrophoneMeter);
+            }
+            _previewBitmap.AddDirtyRect(new Int32Rect(0, 0, PreviewW, PreviewH));
+        }
+        finally
+        {
+            _previewBitmap.Unlock();
+        }
+    }
 
     private void SigPreset_Click(object sender, RoutedEventArgs e)
     {
@@ -846,7 +993,9 @@ public partial class SettingsWindow : Window
             UpdateOverlayValueLabels();
             UpdateShutterFileText();
             RefreshMicList(SelectedMicName.Length > 0 ? SelectedMicName : S.Shutter.MicDeviceName);
+            RefreshVoiceMicList(SelectedVoiceMicName.Length > 0 ? SelectedVoiceMicName : S.Signalgram.MicDeviceName);
             if (ShutterPanel.Visibility == Visibility.Visible) RenderShutterPreview();
+            if (SignalgramPanel.Visibility == Visibility.Visible) RenderSignalgramPreview();
             if (ThemesPanelScroll.Visibility == Visibility.Visible) BuildThemeCards();
         }));
     }
@@ -1020,6 +1169,10 @@ public partial class SettingsWindow : Window
         else if (ShutterPanel.Visibility == Visibility.Visible)
         {
             RenderShutterPreview();
+        }
+        else if (SignalgramPanel.Visibility == Visibility.Visible)
+        {
+            RenderSignalgramPreview();
         }
     }
 

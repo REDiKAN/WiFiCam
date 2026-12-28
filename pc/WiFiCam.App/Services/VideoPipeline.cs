@@ -17,6 +17,9 @@ public sealed unsafe class VideoPipeline : IDisposable
     private volatile OverlaySettings _overlay = new(); // настройки оверлеев (копия, обновляется из UI)
     private volatile ShutterSettings _shutterCfg = new(); // содержимое экрана шторки (копия)
     private volatile MicrophoneMeter? _micMeter; // сигналограмма голоса на экране шторки
+    private readonly OverlaySignalgramRenderer _overlaySigRenderer = new();
+    private volatile SignalgramSettings _overlaySig = new(); // сигналограмма поверх обычного видео (копия)
+    private volatile MicrophoneMeter? _overlaySigMeter;
 
     /// <summary>Режим паузы (экономия батареи): входящие видеокадры отбрасываются, превью и камера остаются чёрными.</summary>
     public volatile bool DropVideo;
@@ -99,6 +102,18 @@ public sealed unsafe class VideoPipeline : IDisposable
 
     /// <summary>Источник данных сигналограммы голоса для экрана шторки (микрофон ПК).</summary>
     public void SetMicrophoneMeter(MicrophoneMeter? meter) => _micMeter = meter;
+
+    /// <summary>Настройки сигналограммы голоса поверх обычного видео с камеры (копия; со следующего кадра).</summary>
+    public void SetSignalgramSettings(SignalgramSettings settings)
+    {
+        var copy = settings.Clone();
+        if (_overlaySig.SameAs(copy)) return;
+        _overlaySig = copy;
+        _overlaySigRenderer.Invalidate();
+    }
+
+    /// <summary>Источник данных сигналограммы голоса поверх обычного видео (микрофон ПК).</summary>
+    public void SetSignalgramMeter(MicrophoneMeter? meter) => _overlaySigMeter = meter;
 
     /// <summary>Собственная ориентация кадра от телефона: 0 или 180 градусов (из STATUS).</summary>
     public int PhoneRotation
@@ -245,6 +260,10 @@ public sealed unsafe class VideoPipeline : IDisposable
                 // Оверлеи: время/дата, имя/фамилия/должность, рамка, водяные знаки.
                 var overlays = _overlay;
                 _overlayRenderer.RenderAndBlend(_nv12, w, h, overlays);
+                // Сигналограмма голоса поверх обычного видео (вкладка «Сигналограмма»).
+                var overlaySig = _overlaySig;
+                if (overlaySig.Enabled)
+                    _overlaySigRenderer.RenderAndBlend(_nv12, w, h, overlaySig, _overlaySigMeter);
                 // Ч/Б: обнуляем цветоразностные плоскости (U=V=128) — весь кадр становится чёрно-белым.
                 if (overlays.BlackAndWhite)
                     Array.Fill(_nv12, (byte)128, w * h, w * h / 2);
@@ -316,6 +335,7 @@ public sealed unsafe class VideoPipeline : IDisposable
             _fpsWindowStart = Environment.TickCount64;
             Interlocked.Increment(ref _frameId);
             _shutterRenderer.Invalidate();
+            _overlaySigRenderer.Invalidate();
         }
     }
 
@@ -333,6 +353,7 @@ public sealed unsafe class VideoPipeline : IDisposable
         _writer.Dispose();
         try { _overlayRenderer.Dispose(); } catch { }
         try { _shutterRenderer.Dispose(); } catch { }
+        try { _overlaySigRenderer.Dispose(); } catch { }
         try { _decoder?.Dispose(); } catch { }
         _decoder = null;
     }

@@ -30,6 +30,9 @@ public sealed class AppSettings
     /// <summary>Экран приватной шторки: надпись, таймер с момента открытия шторки, фоновая картинка.</summary>
     public ShutterSettings Shutter { get; set; } = new();
 
+    /// <summary>Сигналограмма голоса поверх обычного видео с камеры (вкладка «Сигналограмма»).</summary>
+    public SignalgramSettings Signalgram { get; set; } = new();
+
     // ------------------------------------------------------------ экономия батареи
 
     /// <summary>Реагировать на низкий заряд и перегрев телефона (вкладка «Экономия батареи»).</summary>
@@ -92,6 +95,8 @@ public sealed class AppSettings
         Overlay.Normalize();
         Shutter ??= new ShutterSettings();
         Shutter.Normalize();
+        Signalgram ??= new SignalgramSettings();
+        Signalgram.Normalize();
 
         LowBatteryPercent = Math.Clamp(LowBatteryPercent, 5, 50);
         OverheatTempC = Math.Clamp(OverheatTempC, 35, 60);

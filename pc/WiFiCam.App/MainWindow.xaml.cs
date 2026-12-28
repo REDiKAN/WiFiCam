@@ -80,7 +80,9 @@ public partial class MainWindow : Window
         _pipeline.SetOverlaySettings(_settings.Overlay);
         _pipeline.SetShutterSettings(_settings.Shutter);
         _pipeline.SetMicrophoneMeter(_micMeter);
-        UpdateMicrophoneMeter();
+        _pipeline.SetSignalgramSettings(_settings.Signalgram);
+        _pipeline.SetSignalgramMeter(_overlayMicMeter);
+        UpdateMicrophoneMeters();
         _audio.SetMuted(!_settings.AudioEnabled || _settings.MicMuted);
         InitRotationUi();
 
@@ -790,6 +792,7 @@ public partial class MainWindow : Window
         UninitShutter();
         try { _pipeline.Dispose(); } catch { }
         try { _micMeter.Dispose(); } catch { }
+        try { _overlayMicMeter.Dispose(); } catch { }
         try { _audio.Dispose(); } catch { }
         UninitTray();
     }
