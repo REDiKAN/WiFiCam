@@ -1,11 +1,13 @@
-//! Видео → NV12 (поворот, зеркало, оверлеи) → хранилище последнего кадра для превью и виртуальной камеры.
+//! Видео → NV12 (поворот, зеркало, размытие фона, оверлеи) → хранилище последнего кадра для превью и виртуальной камеры.
 
 use crate::audio::Audio;
+use crate::blur::Blur;
 use crate::decoder::Decoder;
 use crate::overlay::{Overlay, OverlaySettings};
 use crate::recorder::Recorder;
+use crate::settings::BlurMode;
 use crate::stats::Counters;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use wificam_core::convert::{fill_black, Composer};
@@ -57,6 +59,18 @@ impl FrameStore {
         f(s.size.map(|(w, h)| (&s.nv12[..], w, h)))
     }
 
+    /// Обменивается кадрами с другим хранилищем; читатели обоих сразу видят новый.
+    fn swap(&self, other: &Self) {
+        let (mut a, mut b) = (self.state.lock().unwrap(), other.state.lock().unwrap());
+        let (a, b) = (&mut *a, &mut *b);
+        std::mem::swap(&mut a.nv12, &mut b.nv12);
+        std::mem::swap(&mut a.size, &mut b.size);
+        a.id += 1;
+        b.id += 1;
+        self.changed.notify_all();
+        other.changed.notify_all();
+    }
+
     pub fn id(&self) -> u64 {
         self.state.lock().unwrap().id
     }
@@ -68,7 +82,8 @@ impl FrameStore {
 
 #[derive(Default)]
 pub struct Pipeline {
-    pub frames: Arc<FrameStore>,
+    /// Куда попадают кадры: у телефона в эфире — туда, откуда их берёт виртуальная камера.
+    frames: Mutex<Arc<FrameStore>>,
     pub audio: Audio,
     pub recorder: Recorder,
     mirror: AtomicBool,
@@ -89,6 +104,7 @@ struct Inner {
     header: Vec<u8>,
     composer: Composer,
     nv12: Vec<u8>,
+    blur: Blur,
     overlay: Overlay,
     counters: Counters,
     delay: Delay,
@@ -117,6 +133,20 @@ impl Delay {
 }
 
 impl Pipeline {
+    pub fn frames(&self) -> Arc<FrameStore> {
+        self.frames.lock().unwrap().clone()
+    }
+
+    /// Меняется выходами с другим телефоном: виртуальная камера и микрофон переходят к нему.
+    pub fn swap_output(&self, other: &Self) {
+        // пока держим `inner`, ни один кадр не попадёт в чужое хранилище
+        let _busy = (self.inner.lock().unwrap(), other.inner.lock().unwrap());
+        let (mut a, mut b) = (self.frames.lock().unwrap(), other.frames.lock().unwrap());
+        a.swap(&b);
+        std::mem::swap(&mut *a, &mut *b);
+        self.audio.swap_output(&other.audio);
+    }
+
     pub fn mirror(&self) -> bool {
         self.mirror.load(Ordering::Relaxed)
     }
@@ -147,6 +177,10 @@ impl Pipeline {
         self.inner.lock().unwrap().overlay.set(settings);
     }
 
+    pub fn set_blur(&self, mode: BlurMode) {
+        self.inner.lock().unwrap().blur.set(mode);
+    }
+
     pub fn shutter(&self) -> bool {
         self.shutter.load(Ordering::Relaxed)
     }
@@ -154,23 +188,26 @@ impl Pipeline {
         self.shutter.store(closed, Ordering::Relaxed);
         // не дожидаясь следующего кадра; блокировка — чтобы его не опередил уже почти готовый
         let mut inner = self.inner.lock().unwrap();
-        if let Some((w, h)) = self.frames.size().filter(|_| closed) {
+        if let Some((w, h)) = self.frames().size().filter(|_| closed) {
             inner.nv12.resize(w * h * 3 / 2, 0);
             fill_black(&mut inner.nv12, w * h);
-            self.frames.publish(&mut inner.nv12, w, h);
+            self.frames().publish(&mut inner.nv12, w, h);
         }
     }
 
     /// Начинает новую сессию и убирает старый кадр. Возвращает её номер.
     pub fn reset(&self) -> u64 {
         let mut inner = self.inner.lock().unwrap();
-        inner.session += 1;
+        // номера не повторяются и у разных телефонов
+        static SESSIONS: AtomicU64 = AtomicU64::new(1);
+        inner.session = SESSIONS.fetch_add(1, Ordering::Relaxed);
         inner.counters = Counters::default();
         inner.delay = Delay::default();
         inner.header.clear();
         inner.codec = Codec::H264;
         inner.decoder = None;
-        self.frames.clear();
+        inner.blur.reset();
+        self.frames().clear();
         self.audio.reset(inner.session);
         self.recorder.reset();
         inner.session
@@ -240,8 +277,18 @@ impl Pipeline {
     ) -> Result<(), String> {
         let started = Instant::now();
         let mut guard = self.inner.lock().unwrap();
-        let Inner { session: current, codec, decoder, header, composer, nv12, overlay, counters, delay } =
-            &mut *guard;
+        let Inner {
+            session: current,
+            codec,
+            decoder,
+            header,
+            composer,
+            nv12,
+            blur,
+            overlay,
+            counters,
+            delay,
+        } = &mut *guard;
         if session != *current {
             return Ok(());
         }
@@ -276,9 +323,10 @@ impl Pipeline {
                     fill_black(nv12, w * h);
                 } else {
                     composer.compose(src, w, h, nv12, rotation, mirror);
+                    blur.apply(nv12, w, h, (rotation, mirror));
                     overlay.apply(nv12, w, h);
                 }
-                self.frames.publish(nv12, w, h);
+                self.frames().publish(nv12, w, h);
                 counters.frames += 1;
             }
         });
@@ -307,11 +355,29 @@ mod tests {
     fn shutter_blacks_out_at_once() {
         let p = Pipeline::default();
         p.set_shutter(true); // кадра ещё нет
-        assert!(p.frames.with_latest(|f| f.is_none()));
+        assert!(p.frames().with_latest(|f| f.is_none()));
         p.set_shutter(false);
-        p.frames.publish(&mut vec![200; 24], 4, 4);
+        p.frames().publish(&mut vec![200; 24], 4, 4);
         p.set_shutter(true);
-        assert!(p.frames.with_latest(|f| f.unwrap().0[..16].iter().all(|y| *y == 16)));
+        assert!(p.frames().with_latest(|f| f.unwrap().0[..16].iter().all(|y| *y == 16)));
+    }
+
+    #[test]
+    fn output_moves_to_the_other_phone() {
+        let (a, b) = (Pipeline::default(), Pipeline::default());
+        let (camera, microphone) = (a.frames(), a.audio.buffer());
+        a.frames().publish(&mut vec![1; 6], 2, 2);
+        b.frames().publish(&mut vec![2; 6], 2, 2);
+        let shown = || camera.with_latest(|f| f.unwrap().0[0]);
+        let mut seen = camera.id();
+        a.swap_output(&b);
+        assert!(camera.wait_newer(&mut seen, Duration::ZERO) && shown() == 2);
+        a.frames().publish(&mut vec![3; 6], 2, 2); // телефон в запасе камеру не трогает
+        assert_eq!(shown(), 2);
+        b.frames().publish(&mut vec![4; 6], 2, 2);
+        assert_eq!(shown(), 4);
+        assert!(Arc::ptr_eq(&microphone, &b.audio.buffer()));
+        assert_ne!(a.reset(), b.reset());
     }
 
     #[test]

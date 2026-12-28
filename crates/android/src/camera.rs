@@ -1,7 +1,7 @@
 //! Поток камеры: выбор объектива, запуск съёмки в кодировщик, зум, фонарик, фокус, экспозиция.
 
 use crate::encoder::{Encoder, EncoderInfo, Packet, Video};
-use crate::ffi::{CameraError, Capture, DeviceLost, Manager, Metadata, Tag};
+use crate::ffi::{self, CameraError, Capture, DeviceLost, Manager, Metadata, Sensor, Tag};
 use ndk_sys::*;
 use std::collections::HashSet;
 use std::ffi::{CStr, CString};
@@ -12,13 +12,17 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use wificam_core::camera::*;
 use wificam_core::lang::Lang;
-use wificam_core::proto::{CameraSide, Codec, WhiteBalance, SIZES};
+use wificam_core::proto::{
+    CameraSide, Choice, Codec, Effect, Flicker, ManualExposure, ManualFocus, Processing, Tuning,
+    WhiteBalance, SIZES,
+};
 
 /// Через сколько после тапа вернуться к непрерывному автофокусу.
 const FOCUS_HOLD: Duration = Duration::from_millis(1500);
 const PIXEL_FORMAT_PRIVATE: i32 = 0x22;
 const MIN_ZOOM_RATIO_SDK: i32 = 30;
 
+type AeMode = acamera_metadata_enum_acamera_control_ae_mode;
 type AfMode = acamera_metadata_enum_acamera_control_af_mode;
 type AfTrigger = acamera_metadata_enum_acamera_control_af_trigger;
 type VideoStabilization = acamera_metadata_enum_acamera_control_video_stabilization_mode;
@@ -81,6 +85,7 @@ pub struct State {
     pub exposure_lock: Option<bool>,
     pub focus_lock: Option<bool>,
     pub stabilization: Option<bool>,
+    pub tuning: Tuning,
 }
 
 impl State {
@@ -107,6 +112,7 @@ impl State {
             exposure_lock: None,
             focus_lock: None,
             stabilization: None,
+            tuning: Tuning::default(),
         }
     }
 }
@@ -126,6 +132,12 @@ pub enum Command {
     ExposureLock(bool),
     FocusLock(bool),
     Stabilization(bool),
+    ManualExposure { enabled: bool, iso: Option<u32>, shutter: Option<u32> },
+    ManualFocus { enabled: bool, distance: Option<f64> },
+    Flicker(Flicker),
+    NoiseReduction(Processing),
+    Sharpness(Processing),
+    Effect(Effect),
     Bitrate(i32),
 }
 
@@ -210,6 +222,10 @@ struct Active {
     awb_lock: bool,
     video_stabilization: bool,
     ois: bool,
+    /// Длительность кадра: в ручном режиме её задаём мы, а не автоэкспозиция.
+    frame_ns: i64,
+    /// Исходные значения запроса: часть камер учитывает их и при автоэкспозиции.
+    auto_sensor: Option<Sensor>,
 }
 
 struct Worker {
@@ -224,6 +240,7 @@ struct Worker {
     /// Выбор пользователя: сохраняется при смене объектива.
     white_balance: WhiteBalance,
     stabilization: bool,
+    tuning: Tuning,
     /// Камеру забрало другое приложение: когда попробовать снова.
     retry_at: Option<Instant>,
 }
@@ -253,6 +270,7 @@ impl Worker {
             active: None,
             white_balance: WhiteBalance::Auto,
             stabilization: false,
+            tuning: Tuning::default(),
             retry_at: None,
         }
     }
@@ -301,6 +319,28 @@ impl Worker {
             Command::ExposureLock(locked) => self.lock_exposure(locked),
             Command::FocusLock(locked) => self.lock_focus(locked),
             Command::Stabilization(on) => self.set_stabilization(on),
+            Command::ManualExposure { enabled, iso, shutter } => {
+                self.set_manual_exposure(enabled, iso, shutter)
+            }
+            Command::ManualFocus { enabled, distance } => self.set_manual_focus(enabled, distance),
+            Command::Flicker(mode) => self.set_mode(
+                Tag::ACAMERA_CONTROL_AE_ANTIBANDING_MODE,
+                |t| &mut t.flicker,
+                mode,
+                mode.android_mode(),
+            ),
+            Command::NoiseReduction(mode) => self.set_mode(
+                Tag::ACAMERA_NOISE_REDUCTION_MODE,
+                |t| &mut t.noise_reduction,
+                mode,
+                mode.android_mode(),
+            ),
+            Command::Sharpness(mode) => {
+                self.set_mode(Tag::ACAMERA_EDGE_MODE, |t| &mut t.sharpness, mode, mode.android_mode())
+            }
+            Command::Effect(mode) => {
+                self.set_mode(Tag::ACAMERA_CONTROL_EFFECT_MODE, |t| &mut t.effect, mode, mode.android_mode())
+            }
             Command::Bitrate(bitrate) => {
                 self.params.bitrate = bitrate;
                 self.state.bitrate = bitrate;
@@ -551,6 +591,8 @@ impl Worker {
         self.state.exposure_lock = has(Tag::ACAMERA_CONTROL_AE_LOCK_AVAILABLE).then_some(false);
         let awb_lock = has(Tag::ACAMERA_CONTROL_AWB_LOCK_AVAILABLE);
         self.state.focus_lock = af_trigger.map(|_| false);
+        self.state.tuning = tuning(&m, &self.tuning);
+        ffi::forget_measured();
 
         let session = next_session();
         let device = manager.open(&id, session, self.lost.clone()).map_err(|e| e.to_string())?;
@@ -576,13 +618,19 @@ impl Worker {
             match Encoder::start(&p.candidates(), &video, on_codec, move |pkt| events.packet(pkt)) {
                 Ok((encoder, window)) => {
                     log::info!("{video:?} {range:?}");
-                    started = Some((encoder, window, range));
+                    started = Some((encoder, window, range, rate));
                     break;
                 }
                 Err(e) => last = e,
             }
         }
-        let (encoder, window, fps_range) = started.ok_or(last)?;
+        let (encoder, window, fps_range, rate) = started.ok_or(last)?;
+        let frame_ns = 1_000_000_000 / rate.max(1) as i64;
+        if let Some(e) = &mut self.state.tuning.manual_exposure {
+            // более длинная выдержка снизила бы частоту кадров
+            e.shutter_max = e.shutter_max.min((frame_ns / 1000) as u32).max(e.shutter_min);
+            e.set(e.iso, e.shutter);
+        }
 
         let configure = || -> Result<Active, CameraError> {
             let mut c = Capture::new(device, window)?;
@@ -590,10 +638,7 @@ impl Worker {
                 Tag::ACAMERA_CONTROL_MODE,
                 acamera_metadata_enum_acamera_control_mode::ACAMERA_CONTROL_MODE_AUTO.0,
             )?;
-            c.set_u8(
-                Tag::ACAMERA_CONTROL_AE_MODE,
-                acamera_metadata_enum_acamera_control_ae_mode::ACAMERA_CONTROL_AE_MODE_ON.0,
-            )?;
+            c.set_u8(Tag::ACAMERA_CONTROL_AE_MODE, AeMode::ACAMERA_CONTROL_AE_MODE_ON.0)?;
             c.set_u8(Tag::ACAMERA_CONTROL_AWB_MODE, self.state.white_balance.android_mode() as u32)?;
             if let Some(af) = af_mode {
                 c.set_u8(Tag::ACAMERA_CONTROL_AF_MODE, af.0)?;
@@ -601,6 +646,7 @@ impl Worker {
             if let Some((lo, hi)) = fps_range {
                 c.set_i32s(Tag::ACAMERA_CONTROL_AE_TARGET_FPS_RANGE, &[lo, hi])?;
             }
+            let auto_sensor = c.sensor();
             let mut active = Active {
                 capture: c,
                 encoder,
@@ -617,7 +663,10 @@ impl Worker {
                 awb_lock,
                 video_stabilization,
                 ois,
+                frame_ns,
+                auto_sensor,
             };
+            active.write_tuning(&self.state.tuning)?;
             active.write_stabilization(self.state.stabilization == Some(true))?;
             active.write_zoom(self.state.zoom)?;
             active.capture.start()?;
@@ -662,6 +711,8 @@ impl Worker {
         let Some(array) = active.lens.active_array.filter(|_| x.is_finite() && y.is_finite()) else {
             return Ok(());
         };
+        // тап просит автофокус в точке, поэтому ручной фокус выключается
+        leave_manual_focus(active, &mut self.state.tuning, &mut self.tuning)?;
         let visible = visible_region(active.crop.unwrap_or(array), self.state.size);
         active.set_regions(metering_rect(array, visible, x, y))?;
         if active.max_regions.1 > 0 {
@@ -689,6 +740,7 @@ impl Worker {
 
     fn reset_focus(&mut self) -> Result<(), CameraError> {
         let Some(active) = &mut self.active else { return Ok(()) };
+        leave_manual_focus(active, &mut self.state.tuning, &mut self.tuning)?;
         if let Some(array) = active.lens.active_array {
             active.set_regions(array)?;
         }
@@ -727,6 +779,7 @@ impl Worker {
     fn lock_focus(&mut self, locked: bool) -> Result<(), CameraError> {
         let Some(active) = &mut self.active else { return Ok(()) };
         let Some(mode) = active.af_trigger.filter(|_| self.state.focus_lock.is_some()) else { return Ok(()) };
+        leave_manual_focus(active, &mut self.state.tuning, &mut self.tuning)?;
         if locked {
             // одиночный автофокус наводится один раз и больше не двигается
             active.capture.set_u8(Tag::ACAMERA_CONTROL_AF_MODE, mode.0)?;
@@ -753,6 +806,73 @@ impl Worker {
         Ok(())
     }
 
+    fn set_manual_exposure(
+        &mut self,
+        enabled: bool,
+        iso: Option<u32>,
+        shutter: Option<u32>,
+    ) -> Result<(), CameraError> {
+        let (Some(active), Some(mut e)) = (&mut self.active, self.state.tuning.manual_exposure) else {
+            return Ok(());
+        };
+        if enabled && !e.enabled {
+            // начинаем с того, что подобрала автоматика: яркость не прыгает
+            let m = ffi::measured();
+            let (auto_iso, auto_shutter) = (m.iso.unwrap_or(400), m.shutter_ns.unwrap_or(20_000_000));
+            e.set(auto_iso as u32, (auto_shutter / 1000).clamp(1, 1_000_000) as u32);
+        }
+        e.enabled = enabled;
+        e.set(iso.unwrap_or(e.iso), shutter.unwrap_or(e.shutter));
+        active.write_exposure(&e)?;
+        active.capture.apply()?;
+        (self.state.tuning.manual_exposure, self.tuning.manual_exposure) = (Some(e), Some(e));
+        Ok(())
+    }
+
+    fn set_manual_focus(&mut self, enabled: bool, distance: Option<f64>) -> Result<(), CameraError> {
+        let (Some(active), Some(mut f)) = (&mut self.active, self.state.tuning.manual_focus) else {
+            return Ok(());
+        };
+        if !enabled {
+            leave_manual_focus(active, &mut self.state.tuning, &mut self.tuning)?;
+            return active.capture.apply();
+        }
+        if !f.enabled {
+            f.set(ffi::measured().focus as f64);
+            let locked = self.state.focus_lock.as_mut().is_some_and(std::mem::take);
+            if locked || active.focus_until.take().is_some() {
+                active.trigger(AfTrigger::ACAMERA_CONTROL_AF_TRIGGER_CANCEL)?;
+            }
+        }
+        f.enabled = true;
+        f.set(distance.unwrap_or(f.distance));
+        f.distance = round_to(f.distance, 1000.0);
+        active.write_focus(&f)?;
+        active.capture.apply()?;
+        (self.state.tuning.manual_focus, self.tuning.manual_focus) = (Some(f), Some(f));
+        Ok(())
+    }
+
+    fn set_mode<T: Copy + PartialEq + Default>(
+        &mut self,
+        tag: Tag,
+        field: fn(&mut Tuning) -> &mut Option<Choice<T>>,
+        value: T,
+        android: u8,
+    ) -> Result<(), CameraError> {
+        let (Some(active), Some(choice)) = (&mut self.active, field(&mut self.state.tuning)) else {
+            return Ok(());
+        };
+        if !choice.available.contains(&value) {
+            return Ok(());
+        }
+        active.capture.set_u8(tag, android as u32)?;
+        active.capture.apply()?;
+        choice.set(value);
+        *field(&mut self.tuning) = Some(choice.clone());
+        Ok(())
+    }
+
     fn set_exposure(&mut self, ev: f64) -> Result<(), CameraError> {
         let Some(active) = self.active.as_mut().filter(|a| a.exposure_step > 0.0 && ev.is_finite()) else {
             return Ok(());
@@ -767,6 +887,44 @@ impl Worker {
 }
 
 impl Active {
+    fn write_tuning(&mut self, t: &Tuning) -> Result<(), CameraError> {
+        let modes = [
+            (Tag::ACAMERA_CONTROL_AE_ANTIBANDING_MODE, t.flicker.as_ref().map(|c| c.value.android_mode())),
+            (Tag::ACAMERA_NOISE_REDUCTION_MODE, t.noise_reduction.as_ref().map(|c| c.value.android_mode())),
+            (Tag::ACAMERA_EDGE_MODE, t.sharpness.as_ref().map(|c| c.value.android_mode())),
+            (Tag::ACAMERA_CONTROL_EFFECT_MODE, t.effect.as_ref().map(|c| c.value.android_mode())),
+        ];
+        for (tag, mode) in modes {
+            if let Some(mode) = mode {
+                self.capture.set_u8(tag, mode as u32)?;
+            }
+        }
+        if let Some(e) = t.manual_exposure.filter(|e| e.enabled) {
+            self.write_exposure(&e)?;
+        }
+        if let Some(f) = t.manual_focus.filter(|f| f.enabled) {
+            self.write_focus(&f)?;
+        }
+        Ok(())
+    }
+
+    fn write_exposure(&mut self, e: &ManualExposure) -> Result<(), CameraError> {
+        if !e.enabled {
+            if let Some(s) = self.auto_sensor {
+                self.capture.set_sensor(s)?;
+            }
+            return self.capture.set_u8(Tag::ACAMERA_CONTROL_AE_MODE, AeMode::ACAMERA_CONTROL_AE_MODE_ON.0);
+        }
+        self.capture.set_u8(Tag::ACAMERA_CONTROL_AE_MODE, AeMode::ACAMERA_CONTROL_AE_MODE_OFF.0)?;
+        let shutter_ns = e.shutter as i64 * 1000;
+        self.capture.set_sensor(Sensor { iso: e.iso as i32, shutter_ns, frame_ns: self.frame_ns })
+    }
+
+    fn write_focus(&mut self, f: &ManualFocus) -> Result<(), CameraError> {
+        self.capture.set_u8(Tag::ACAMERA_CONTROL_AF_MODE, AfMode::ACAMERA_CONTROL_AF_MODE_OFF.0)?;
+        self.capture.set_f32(Tag::ACAMERA_LENS_FOCUS_DISTANCE, f.distance as f32)
+    }
+
     fn write_stabilization(&mut self, on: bool) -> Result<(), CameraError> {
         // вместе они мешают друг другу, поэтому оптическая — только если нет цифровой
         let video = match on && self.video_stabilization {
@@ -827,6 +985,96 @@ impl Active {
             Some(mode) => self.capture.set_u8(Tag::ACAMERA_CONTROL_AF_MODE, mode.0),
             None => Ok(()),
         }
+    }
+}
+
+/// Возвращает автофокус; `apply` остаётся за вызывающим.
+fn leave_manual_focus(
+    active: &mut Active,
+    state: &mut Tuning,
+    saved: &mut Tuning,
+) -> Result<(), CameraError> {
+    let Some(f) = state.manual_focus.as_mut().filter(|f| f.enabled) else { return Ok(()) };
+    active.continuous_focus()?;
+    f.enabled = false;
+    saved.manual_focus = Some(*f);
+    Ok(())
+}
+
+/// Что умеет камера; `saved` — прежний выбор пользователя.
+fn tuning(m: &Metadata, saved: &Tuning) -> Tuning {
+    use acamera_metadata_enum_acamera_request_available_capabilities as Capability;
+    fn choice<T: Copy + PartialEq + Default>(
+        modes: &[u8],
+        all: &[T],
+        android: fn(T) -> u8,
+        saved: &Option<Choice<T>>,
+    ) -> Option<Choice<T>> {
+        let available = all.iter().copied().filter(|v| modes.contains(&android(*v))).collect();
+        Choice::new(available, saved.as_ref().map(|c| c.value))
+    }
+    let manual = m
+        .u8s(Tag::ACAMERA_REQUEST_AVAILABLE_CAPABILITIES)
+        .contains(&(Capability::ACAMERA_REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR.0 as u8));
+    let iso = m.i32s(Tag::ACAMERA_SENSOR_INFO_SENSITIVITY_RANGE);
+    let shutter = m.i64s(Tag::ACAMERA_SENSOR_INFO_EXPOSURE_TIME_RANGE);
+    let manual_exposure = match (iso, shutter) {
+        (&[iso_min, iso_max], &[min_ns, max_ns]) if manual => {
+            let us = |ns: i64| ns.clamp(0, 1_000_000_000) as u64;
+            let mut e = ManualExposure {
+                enabled: false,
+                iso: 400,
+                iso_min: iso_min.max(1) as u32,
+                iso_max: iso_max.max(1) as u32,
+                shutter: 20_000,
+                shutter_min: us(min_ns).div_ceil(1000).max(1) as u32,
+                shutter_max: (us(max_ns) / 1000) as u32,
+            };
+            e.is_valid().then(|| {
+                let old = saved.manual_exposure.unwrap_or(e);
+                e.enabled = old.enabled;
+                e.set(old.iso, old.shutter);
+                e
+            })
+        }
+        _ => None,
+    };
+    let closest = m.f32s(Tag::ACAMERA_LENS_INFO_MINIMUM_FOCUS_DISTANCE).first().map_or(0.0, |&v| v as f64);
+    let can_focus = m
+        .u8s(Tag::ACAMERA_CONTROL_AF_AVAILABLE_MODES)
+        .contains(&(AfMode::ACAMERA_CONTROL_AF_MODE_OFF.0 as u8));
+    let mut manual_focus = ManualFocus { enabled: false, distance: 0.0, max: closest };
+    if let Some(old) = saved.manual_focus.filter(|_| manual_focus.is_valid()) {
+        manual_focus.enabled = old.enabled;
+        manual_focus.set(old.distance);
+    }
+    Tuning {
+        manual_exposure,
+        manual_focus: Some(manual_focus).filter(|f| manual && can_focus && f.is_valid()),
+        flicker: choice(
+            m.u8s(Tag::ACAMERA_CONTROL_AE_AVAILABLE_ANTIBANDING_MODES),
+            Flicker::ALL,
+            Flicker::android_mode,
+            &saved.flicker,
+        ),
+        noise_reduction: choice(
+            m.u8s(Tag::ACAMERA_NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES),
+            Processing::ALL,
+            Processing::android_mode,
+            &saved.noise_reduction,
+        ),
+        sharpness: choice(
+            m.u8s(Tag::ACAMERA_EDGE_AVAILABLE_EDGE_MODES),
+            Processing::ALL,
+            Processing::android_mode,
+            &saved.sharpness,
+        ),
+        effect: choice(
+            m.u8s(Tag::ACAMERA_CONTROL_AVAILABLE_EFFECTS),
+            Effect::ALL,
+            Effect::android_mode,
+            &saved.effect,
+        ),
     }
 }
 

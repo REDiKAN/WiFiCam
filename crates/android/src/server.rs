@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use wificam_core::lang::Lang;
 use wificam_core::pairing::{self, Access, Auth, Keys, Prompt};
 use wificam_core::proto::*;
+use wificam_core::secure::{self, Cipher, Ciphers, PasswordServer};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -23,6 +24,10 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 const QUIET: Duration = Duration::from_secs(6);
 /// Сколько не показывать новый код после нескольких неверных.
 const PAIRING_LOCK: Duration = Duration::from_secs(30);
+/// Сколько виден пароль после неудачной попытки. Версии 1.6–1.7 повторяют её каждые 4 секунды.
+const PASSWORD_SHOWN: Duration = Duration::from_secs(20);
+/// Столько ПК может считать ключ из пароля.
+const PASSWORD_TIMEOUT: Duration = Duration::from_secs(10);
 const GATE_POLL: Duration = Duration::from_millis(300);
 /// Больше команд ещё не проверенный ПК прислать не может.
 const MAX_EARLY: usize = 16;
@@ -71,6 +76,14 @@ struct Shared {
     allowed: Mutex<HashSet<IpAddr>>,
     decision: Mutex<Option<bool>>,
     pairing_locked: Mutex<Option<Instant>>,
+    /// ПК версии 1.6–1.7 с неподходящим паролем: какой нужен, показывается на экране.
+    password: Mutex<Option<PasswordRequest>>,
+}
+
+struct PasswordRequest {
+    ip: IpAddr,
+    prompt: Prompt,
+    at: Instant,
 }
 
 pub struct Server {
@@ -95,6 +108,7 @@ impl Server {
             allowed: Mutex::default(),
             decision: Mutex::default(),
             pairing_locked: Mutex::default(),
+            password: Mutex::default(),
         });
         shared.show(None);
         let (a, b) = (shared.clone(), shared.clone());
@@ -107,6 +121,14 @@ impl Server {
 
     /// Кнопка под вопросом о новом компьютере.
     pub fn answer(&self, allow: bool) {
+        let request = self.shared.password.lock().unwrap().take();
+        if let Some(p) = request {
+            if !allow {
+                *self.shared.refused.lock().unwrap() = Some((p.ip, Instant::now()));
+            }
+            self.shared.show(None);
+            return;
+        }
         *self.shared.decision.lock().unwrap() = Some(allow);
     }
 
@@ -126,7 +148,7 @@ impl Server {
         thread::spawn(move || {
             let bye = Status { state: STATE_DISCONNECTED.into(), ..Status::default() };
             c.send(MSG_STATUS, &[&to_json(&bye)]);
-            let _ = c.stream.lock().unwrap().shutdown(Shutdown::Both);
+            let _ = c.out.lock().unwrap().stream.shutdown(Shutdown::Both);
         });
     }
 }
@@ -148,6 +170,8 @@ impl Drop for Server {
 impl Shared {
     /// Экран, пока никто не подключён.
     fn show(&self, prompt: Option<Prompt>) {
+        let password = self.password.lock().unwrap().as_ref().map(|p| p.prompt.clone());
+        let prompt = prompt.or(password);
         (self.config.on_state)(UiState {
             prompt,
             paired: !self.config.keys.is_empty(),
@@ -155,19 +179,65 @@ impl Shared {
         });
     }
 
-    /// Пускает сопряжённые ПК, остальным нужно согласие пользователя. Возвращает команды, которые ПК
-    /// прислал, не дожидаясь ответа.
+    /// Убирает с экрана пароль, который больше никто не спрашивает.
+    fn expire_password(&self) {
+        // пока идёт соединение, экран занят им
+        if self.current.lock().unwrap().is_some() {
+            return;
+        }
+        let expired = self.password.lock().unwrap().take_if(|p| p.at.elapsed() >= PASSWORD_SHOWN);
+        if expired.is_some() {
+            self.show(None);
+        }
+    }
+
+    /// ПК версии 1.6–1.7 с паролем: доказывает, что знает тот же пароль, и дальше всё шифруется.
+    fn check_password(
+        &self,
+        reader: &mut BufReader<TcpStream>,
+        init: &[u8],
+        ip: IpAddr,
+    ) -> io::Result<Ciphers> {
+        let refuse = |reader: &BufReader<TcpStream>, text: &str| {
+            let error = serde_json::json!({ "error": text }).to_string();
+            let _ = write_message(&mut reader.get_ref(), MSG_ERROR, &[error.as_bytes()]);
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "password handshake failed"))
+        };
+        let password = self.config.keys.own_password();
+        let Some(server) = PasswordServer::new(&password, init) else {
+            return refuse(reader, "Некорректные параметры шифрования");
+        };
+        write_message(&mut reader.get_ref(), MSG_AUTH_CHALLENGE, &[&server.challenge()])?;
+        reader.get_ref().set_read_timeout(Some(PASSWORD_TIMEOUT))?;
+        // с другим паролем ПК отключается сам, не ответив
+        let ciphers = match read_message(reader, MAX_AUTH_LEN) {
+            Ok((MSG_AUTH_FINISH, finish)) => server.finish(&finish),
+            _ => None,
+        };
+        if let Some(c) = ciphers {
+            *self.password.lock().unwrap() = None;
+            return Ok(c);
+        }
+        let prompt = Prompt::Password { pc: ip.to_string(), password };
+        *self.password.lock().unwrap() = Some(PasswordRequest { ip, prompt, at: Instant::now() });
+        self.show(None);
+        thread::sleep(Duration::from_millis(300)); // против перебора
+        refuse(reader, "Неверный пароль для подключения")
+    }
+
+    /// Пускает сопряжённые ПК, остальным нужно согласие пользователя. Возвращает шифры (их нет только у
+    /// версий без сопряжения) и команды, которые такая версия прислала, не дожидаясь ответа.
     fn authorize(
         &self,
         reader: &mut BufReader<TcpStream>,
         hello: &Hello,
         ip: IpAddr,
-    ) -> io::Result<VecDeque<Vec<u8>>> {
+    ) -> io::Result<(Option<Ciphers>, VecDeque<Vec<u8>>)> {
         if hello.pairing == 0 && self.allowed.lock().unwrap().contains(&ip) {
-            return Ok(VecDeque::new());
+            return Ok((None, VecDeque::new()));
         }
         *self.decision.lock().unwrap() = None;
-        let mut gate = Gate { shared: self, reader, early: VecDeque::new() };
+        let mut gate = Gate { shared: self, reader, ciphers: None, early: VecDeque::new() };
         let c = &self.config;
         let free = self.pairing_locked.lock().unwrap().is_none_or(|t| t.elapsed() >= PAIRING_LOCK);
         let access = pairing::guard(&mut gate, &c.keys, &c.id, hello, &ip.to_string(), free)?;
@@ -188,7 +258,9 @@ impl Shared {
                 return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "not allowed"));
             }
         }
-        Ok(gate.early)
+        // незашифрованные команды сопряжённого ПК мог подставить кто угодно
+        let early = if gate.ciphers.is_some() { VecDeque::new() } else { gate.early };
+        Ok((gate.ciphers, early))
     }
 
     /// Продолжает ли этот ПК сам переподключаться после отключения кнопкой.
@@ -212,6 +284,7 @@ impl Shared {
 struct Gate<'a> {
     shared: &'a Shared,
     reader: &'a mut BufReader<TcpStream>,
+    ciphers: Option<Ciphers>,
     early: VecDeque<Vec<u8>>,
 }
 
@@ -241,6 +314,10 @@ impl pairing::Host for Gate<'_> {
         write_message(&mut self.reader.get_ref(), MSG_AUTH, &[&to_json(auth)])
     }
 
+    fn secure(&mut self, ciphers: Ciphers) {
+        self.ciphers = Some(ciphers);
+    }
+
     fn visible(&self) -> bool {
         (self.shared.config.visible)()
     }
@@ -258,6 +335,7 @@ fn discovery_loop(shared: &Shared, udp: &UdpSocket) {
     let offer = to_json(&Offer::new(shared.config.id.clone(), shared.config.name.clone()));
     let mut buf = [0u8; 1024];
     while shared.running() {
+        shared.expire_password();
         // таймаут чтения и посторонние пакеты — обычное дело
         if let Ok((n, from)) = udp.recv_from(&mut buf) {
             if &buf[..n] == DISCOVER_REQUEST {
@@ -308,7 +386,15 @@ fn serve(shared: &Arc<Shared>, stream: TcpStream, ip: IpAddr) -> io::Result<()> 
 
     let mut reader = BufReader::new(stream.try_clone()?);
     stream.set_read_timeout(Some(HELLO_TIMEOUT))?;
-    let (kind, payload) = read_message(&mut reader, MAX_CONTROL_LEN)?;
+    let (mut kind, mut payload) = read_message(&mut reader, MAX_CONTROL_LEN)?;
+    let mut ciphers = None;
+    if kind == MSG_AUTH_INIT {
+        if shared.refuses(ip) {
+            return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "denied by the user"));
+        }
+        let c = ciphers.insert(shared.check_password(&mut reader, &payload, ip)?);
+        (kind, payload) = secure::read(&mut reader, Some(&mut c.receive), MAX_CONTROL_LEN)?;
+    }
     if kind != MSG_HELLO {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "HELLO expected"));
     }
@@ -317,12 +403,17 @@ fn serve(shared: &Arc<Shared>, stream: TcpStream, ip: IpAddr) -> io::Result<()> 
     if !hello.phone_disconnect && shared.refuses(ip) {
         return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "disconnected by the user"));
     }
-    let mut early = shared.authorize(&mut reader, &hello, ip)?;
+    let mut early = VecDeque::new();
+    // пароль уже доказал, что этого ПК ждали
+    if ciphers.is_none() {
+        (ciphers, early) = shared.authorize(&mut reader, &hello, ip)?;
+    }
     stream.set_read_timeout(None)?;
+    let (send, mut receive) = ciphers.map(|c| (c.send, c.receive)).unzip();
 
     let conn = Arc::new(Connection {
         shared: shared.clone(),
-        stream: Mutex::new(stream),
+        out: Mutex::new(Out { stream, cipher: send }),
         pc: ip.to_string(),
         understands_disconnect: hello.phone_disconnect,
         view: Mutex::default(),
@@ -349,7 +440,7 @@ fn serve(shared: &Arc<Shared>, stream: TcpStream, ip: IpAddr) -> io::Result<()> 
     loop {
         let (kind, payload) = match early.pop_front() {
             Some(payload) => (MSG_CONTROL, payload),
-            None => read_message(&mut reader, MAX_CONTROL_LEN)?,
+            None => secure::read(&mut reader, receive.as_mut(), MAX_CONTROL_LEN)?,
         };
         if kind != MSG_CONTROL {
             continue;
@@ -393,6 +484,14 @@ fn serve(shared: &Arc<Shared>, stream: TcpStream, ip: IpAddr) -> io::Result<()> 
             Control::SetExposureLock { locked } => Command::ExposureLock(locked),
             Control::SetFocusLock { locked } => Command::FocusLock(locked),
             Control::SetStabilization { enabled } => Command::Stabilization(enabled),
+            Control::SetManualExposure { enabled, iso, shutter } => {
+                Command::ManualExposure { enabled, iso, shutter }
+            }
+            Control::SetManualFocus { enabled, distance } => Command::ManualFocus { enabled, distance },
+            Control::SetFlicker { mode } => Command::Flicker(mode),
+            Control::SetNoiseReduction { mode } => Command::NoiseReduction(mode),
+            Control::SetSharpness { mode } => Command::Sharpness(mode),
+            Control::SetEffect { mode } => Command::Effect(mode),
             Control::SetBitrate { bitrate } => {
                 hello.bitrate = bitrate.clamp(BITRATE_RANGE.0, BITRATE_RANGE.1);
                 Command::Bitrate(hello.bitrate as i32)
@@ -404,9 +503,15 @@ fn serve(shared: &Arc<Shared>, stream: TcpStream, ip: IpAddr) -> io::Result<()> 
     }
 }
 
+/// Исходящая часть соединения: номера зашифрованных сообщений должны идти подряд.
+struct Out {
+    stream: TcpStream,
+    cipher: Option<Cipher>,
+}
+
 struct Connection {
     shared: Arc<Shared>,
-    stream: Mutex<TcpStream>,
+    out: Mutex<Out>,
     pc: String,
     understands_disconnect: bool,
     view: Mutex<View>,
@@ -422,11 +527,12 @@ struct View {
 
 impl Connection {
     fn send(&self, kind: u8, parts: &[&[u8]]) {
-        let mut s = self.stream.lock().unwrap();
-        if let Err(e) = write_message(&mut *s, kind, parts) {
+        let mut out = self.out.lock().unwrap();
+        let Out { stream, cipher } = &mut *out;
+        if let Err(e) = secure::write(stream, cipher.as_mut(), kind, parts) {
             log::info!("send: {e}");
             // разбудит цикл чтения, который завершит соединение
-            let _ = s.shutdown(Shutdown::Both);
+            let _ = stream.shutdown(Shutdown::Both);
         }
     }
 
@@ -502,6 +608,7 @@ fn status(s: &State) -> Status {
     };
     Status {
         state: state.into(),
+        app_level: Some(APP_LEVEL),
         camera: Some(s.side),
         width: s.size.0 as u32,
         height: s.size.1 as u32,
@@ -522,6 +629,7 @@ fn status(s: &State) -> Status {
         exposure_lock: s.exposure_lock,
         focus_lock: s.focus_lock,
         stabilization: s.stabilization,
+        tuning: s.tuning.clone(),
         codec: Some(s.codec),
         codecs: Some(s.codecs.clone()),
         bitrate: Some(s.bitrate as u32),

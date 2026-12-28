@@ -26,6 +26,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 libloading = "0.9"
 qrcodegen = "1.8"
 rfd = "0.18"
+rten = "0.28"
+rten-tensor = "0.28"
 socket2 = { version = "0.6", features = ["all"] }
 sys-locale = "0.3"
 

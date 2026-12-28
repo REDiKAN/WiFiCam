@@ -1,4 +1,4 @@
-use super::{icon, State, ICON_SIZE};
+use super::{icon_with, State, ICON_SIZE};
 use crate::engine::Action;
 use ksni::blocking::{Handle, TrayMethods};
 use ksni::menu::{CheckmarkItem, StandardItem};
@@ -13,7 +13,6 @@ type Actions = Arc<dyn Fn(Action) + Send + Sync>;
 struct Item {
     act: Actions,
     state: State,
-    icon: Vec<u8>,
 }
 
 impl ksni::Tray for Item {
@@ -25,24 +24,33 @@ impl ksni::Tray for Item {
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         let size = ICON_SIZE as i32;
-        vec![ksni::Icon { width: size, height: size, data: self.icon.clone() }]
+        // ARGB32, старший байт первым
+        let data =
+            icon_with(self.state.badge).chunks_exact(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
+        vec![ksni::Icon { width: size, height: size, data }]
     }
     fn tool_tip(&self) -> ksni::ToolTip {
-        ksni::ToolTip { title: "WiFiCam".into(), description: self.state.status.into(), ..Default::default() }
+        ksni::ToolTip {
+            title: "WiFiCam".into(),
+            description: self.state.status.clone(),
+            ..Default::default()
+        }
     }
     fn activate(&mut self, _x: i32, _y: i32) {
         (self.act)(Action::Open);
     }
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let l = self.state.lang;
-        let item = |label: &str, action: Action| -> MenuItem<Self> {
+        let item_if = |enabled: bool, label: &str, action: Action| -> MenuItem<Self> {
             StandardItem {
                 label: label.into(),
+                enabled,
                 activate: Box::new(move |t: &mut Self| (t.act)(action.clone())),
                 ..Default::default()
             }
             .into()
         };
+        let item = |label: &str, action: Action| item_if(true, label, action);
         let check = |label: &str, checked: bool, action: Action| -> MenuItem<Self> {
             CheckmarkItem {
                 label: label.into(),
@@ -52,16 +60,21 @@ impl ksni::Tray for Item {
             }
             .into()
         };
-        vec![
+        let mut items = vec![
             item(l.pick("Открыть WiFiCam", "Open WiFiCam"), Action::Open),
             MenuItem::Separator,
             check(l.pick("Шторка", "Shutter"), self.state.shutter, Action::Shutter),
             check(l.pick("Зеркало", "Mirror"), self.state.mirror, Action::Mirror),
+            item_if(self.state.recording || self.state.can_record, self.state.record_label(), Action::Record),
             item(l.pick("Снимок в буфер обмена", "Copy a snapshot"), Action::Snapshot),
             item(l.pick("Настройки…", "Settings…"), Action::OpenSettings),
             MenuItem::Separator,
             item(l.pick("Выход", "Quit"), Action::Quit),
-        ]
+        ];
+        if let Some(label) = self.state.switch_label() {
+            items.insert(2, item_if(self.state.can_switch, &label, Action::Switch));
+        }
+        items
     }
 }
 
@@ -73,9 +86,7 @@ pub struct Tray {
 impl Tray {
     /// Панель может запуститься позже программы: значок появится вместе с ней.
     pub fn start(act: Actions, state: State) -> Option<Self> {
-        // ARGB32, старший байт первым
-        let icon = icon().chunks_exact(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
-        match (Item { act, state: state.clone(), icon }).assume_sni_available(true).spawn() {
+        match (Item { act, state: state.clone() }).assume_sni_available(true).spawn() {
             Ok(handle) => Some(Self { handle, state }),
             Err(e) => {
                 crate::log!("tray: {e}");

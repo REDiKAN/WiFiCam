@@ -17,6 +17,9 @@
 Использование:  python sim_phone.py [--name "SimPhone (тест)"] [--id sim-phone]
 """
 import argparse
+import base64
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -27,10 +30,16 @@ import sys
 import threading
 import time
 
+try:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+except Exception:  # cryptography не установлена — режим --password будет недоступен
+    AESGCM = None
+
 DISCOVERY_PORT = 45890
 VIDEO_PORT = 45891
 DISCOVER_REQUEST = b"WIFICAM_DISCOVER_V1"
 MSG_HELLO, MSG_CONTROL, MSG_STATUS, MSG_VIDEO, MSG_CONFIG, MSG_ERROR = 0x01, 0x02, 0x03, 0x10, 0x11, 0x7F
+MSG_AUTH_INIT, MSG_AUTH_CHALLENGE, MSG_AUTH_FINISH = 0x04, 0x05, 0x06
 MSG_AUDIO, MSG_AUDIO_CONFIG = 0x12, 0x13
 # команда -> (поле STATUS, поле команды)
 LOOK_COMMANDS = {
@@ -38,6 +47,13 @@ LOOK_COMMANDS = {
     "set_exposure_lock": ("exposureLock", "locked"),
     "set_focus_lock": ("focusLock", "locked"),
     "set_stabilization": ("stabilization", "enabled"),
+}
+# то же для полей вида {"value": ..., "available": [...]}
+MODE_COMMANDS = {
+    "set_flicker": "flicker",
+    "set_noise_reduction": "noiseReduction",
+    "set_sharpness": "sharpness",
+    "set_effect": "effect",
 }
 
 
@@ -111,6 +127,9 @@ class AnnexBParser:
 
 
 SIZES = [[960, 540, 60], [1280, 720, 60], [1920, 1080, 60], [3840, 2160, 30]]
+
+# Картинка вместо видео фронтальной камеры (--picture)
+PICTURE = ""
 
 ENCODERS = {
     "hevc": ["-c:v", "libx265", "-preset", "ultrafast", "-tune", "zerolatency",
@@ -199,10 +218,18 @@ class StreamWorker(threading.Thread):
         else:
             self.run_other()
 
+    def source(self):
+        size = f"{self.width}:{self.height}"
+        if PICTURE and self.camera == "front":
+            fit = f"scale={size}:force_original_aspect_ratio=increase,crop={size}"
+            still = PICTURE.lower().endswith((".png", ".jpg", ".jpeg"))
+            repeat = ["-loop", "1", "-framerate", str(self.fps)] if still else ["-stream_loop", "-1"]
+            return [*repeat, "-i", PICTURE, "-vf", fit]
+        name = "testsrc2" if self.camera == "front" else "testsrc"
+        return ["-f", "lavfi", "-i", f"{name}=size={size.replace(':', 'x')}:rate={self.fps}"]
+
     def run_other(self):
-        source = "testsrc2" if self.camera == "front" else "testsrc"
-        cmd = [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-re", "-f", "lavfi",
-               "-i", f"{source}=size={self.width}x{self.height}:rate={self.fps}", "-pix_fmt", "yuv420p",
+        cmd = [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-re"] + self.source() + ["-pix_fmt", "yuv420p",
                "-g", str(self.fps), "-b:v", str(self.bitrate)] + ENCODERS[self.codec] + ["-flush_packets", "1", "pipe:1"]
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         parser = HevcParser() if self.codec == "hevc" else IvfParser()
@@ -222,10 +249,8 @@ class StreamWorker(threading.Thread):
                 n += 1
 
     def run_h264(self):
-        source = "testsrc2" if self.camera == "front" else "testsrc"
         cmd = [
-            self.ffmpeg, "-hide_banner", "-loglevel", "error", "-re",
-            "-f", "lavfi", "-i", f"{source}=size={self.width}x{self.height}:rate={self.fps}",
+            self.ffmpeg, "-hide_banner", "-loglevel", "error", "-re", *self.source(),
             "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
             "-profile:v", "baseline", "-pix_fmt", "yuv420p",
             "-g", str(self.fps), "-keyint_min", str(self.fps), "-sc_threshold", "0",
@@ -353,6 +378,12 @@ class SimConnection:
         self.streaming = False
         self.audio = None
         self.audio_source = "mic"
+        # Шифрование потока (AES-256-GCM после парольного рукопожатия)
+        self.encrypted = False
+        self.send_cipher = None
+        self.recv_cipher = None
+        self.send_seq = 0
+        self.recv_seq = 0
         # Эмуляция возможностей камеры (зум, фонарик, фокус/экспозиция)
         self.zoom_cur = 1.0
         self.zoom_min = 0.5
@@ -364,18 +395,110 @@ class SimConnection:
         self.exposure_step = 0.1
         # поля STATUS версии 2.0, которые меняются командами
         self.look = {"whiteBalance": "auto", "exposureLock": False, "focusLock": False, "stabilization": False}
+        strength = ["off", "fast", "high"]
+        self.look.update({
+            "manualExposure": {"enabled": False, "iso": 400, "isoMin": 50, "isoMax": 6400,
+                               "shutter": 20000, "shutterMin": 100, "shutterMax": 33333},
+            "manualFocus": {"enabled": False, "distance": 0.0, "max": 10.0},
+            "flicker": {"value": "auto", "available": ["auto", "50hz", "60hz", "off"]},
+            "noiseReduction": {"value": "fast", "available": strength},
+            "sharpness": {"value": "fast", "available": strength},
+            "effect": {"value": "off", "available": ["off", "mono", "sepia", "negative"]},
+        })
 
     def send(self, t, payload):
-        data = pack_frame(t, payload)
         with self.send_lock:
             if self.closed:
                 return
+            data_payload = payload
+            if self.encrypted:
+                if self.send_cipher is None:
+                    return
+                nonce = b"\x00\x00\x00\x00" + struct.pack(">Q", self.send_seq)
+                data_payload = self.send_cipher.encrypt(nonce, payload, bytes([t]))
+                self.send_seq += 1
+            data = pack_frame(t, data_payload)
             try:
                 self.sock.sendall(data)
             except OSError:
                 self.closed = True
             if self.args.limit_kbit:
                 time.sleep(len(data) * 8 / 1000 / self.args.limit_kbit)
+
+    def send_error(self, message):
+        self.send(MSG_ERROR, json.dumps({"error": message}, ensure_ascii=False).encode("utf-8"))
+
+    def read_protocol_frame(self):
+        """Читает кадр и расшифровывает payload, если шифрование включено."""
+        fr = self.reader.read_frame()
+        if fr is None:
+            return None
+        t, payload = fr
+        if self.encrypted:
+            if self.recv_cipher is None:
+                return None
+            try:
+                nonce = b"\x00\x00\x00\x00" + struct.pack(">Q", self.recv_seq)
+                payload = self.recv_cipher.decrypt(nonce, payload, bytes([t]))
+                self.recv_seq += 1
+            except Exception:
+                self.closed = True
+                return None
+        return t, payload
+
+    def handle_auth_init(self, payload, password):
+        """Парольное рукопожатие как в Android StreamServer.kt; возвращает расшифрованный HELLO или None."""
+        if AESGCM is None:
+            self.send_error("На телефоне (симуляторе) нет AES-GCM")
+            return None
+        if not password:
+            self.send_error("На телефоне не задан пароль доступа — задайте пароль в приложении WiFiCam")
+            return None
+        try:
+            obj = json.loads(payload.decode("utf-8"))
+            iterations = int(obj.get("iter", 0))
+            if iterations < 10000 or iterations > 1_000_000:
+                raise ValueError("iter")
+            salt = base64.b64decode(obj.get("salt", ""))
+            client_nonce = base64.b64decode(obj.get("nonce", ""))
+            if len(salt) < 8 or len(client_nonce) < 8:
+                raise ValueError("nonce")
+        except Exception:
+            self.send_error("Некорректные параметры шифрования")
+            return None
+
+        master = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations, 32)
+        server_nonce = os.urandom(16)
+        server_proof = hmac.new(master, b"server" + salt + client_nonce + server_nonce, hashlib.sha256).digest()
+        self.send(MSG_AUTH_CHALLENGE, json.dumps({
+            "nonce": base64.b64encode(server_nonce).decode("ascii"),
+            "proof": base64.b64encode(server_proof).decode("ascii"),
+        }).encode("utf-8"))
+
+        fin = self.reader.read_frame()  # AUTH_FINISH ещё plaintext
+        if fin is None or fin[0] != MSG_AUTH_FINISH:
+            self.send_error("Ожидался ответ аутентификации")
+            return None
+        try:
+            fin_obj = json.loads(fin[1].decode("utf-8"))
+            client_proof = base64.b64decode(fin_obj.get("proof", ""))
+        except Exception:
+            client_proof = b""
+        expected = hmac.new(master, b"client" + salt + client_nonce + server_nonce, hashlib.sha256).digest()
+        if not hmac.compare_digest(expected, client_proof):
+            time.sleep(0.3)
+            self.send_error("Неверный пароль для подключения")
+            return None
+
+        k_c2s = hmac.new(master, b"client-to-server", hashlib.sha256).digest()
+        k_s2c = hmac.new(master, b"server-to-client", hashlib.sha256).digest()
+        self.recv_cipher = AESGCM(k_c2s)
+        self.send_cipher = AESGCM(k_s2c)
+        self.recv_seq = 0
+        self.send_seq = 0
+        self.encrypted = True
+        log("шифрование включено: AES-256-GCM")
+        return self.read_protocol_frame()  # HELLO уже зашифрован
 
     def send_status(self, state, camera, w, h, rotation, error=None):
         self.streaming = streaming = state == "streaming"
@@ -397,6 +520,8 @@ class SimConnection:
             "exposureMax": self.exposure_max if streaming else 0.0,
             "exposureStep": self.exposure_step if streaming else 0.0,
         }
+        if not a.v14 and not a.outdated:
+            obj["appLevel"] = 1
         if streaming and not a.v14:
             obj.update(self.look, whiteBalances=["auto", "incandescent", "fluorescent", "daylight", "cloudy"])
         if error:
@@ -441,8 +566,22 @@ class SimConnection:
     def handle(self):
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
-            fr = self.reader.read_frame()
-            if fr is None or fr[0] != MSG_HELLO:
+            password = (getattr(self.args, "password", "") or "").strip()
+            fr = self.reader.read_frame()  # первый кадр всегда plaintext: HELLO или AUTH_INIT
+            if fr is None:
+                return
+            if fr[0] == MSG_AUTH_INIT:
+                fr = self.handle_auth_init(fr[1], password)
+                if fr is None:
+                    return
+            elif fr[0] == MSG_HELLO:
+                if password:
+                    self.send_error("Требуется пароль для подключения")
+                    return
+            else:
+                log("ожидался HELLO или AUTH_INIT")
+                return
+            if fr[0] != MSG_HELLO:
                 log("ожидался HELLO")
                 return
             try:
@@ -467,7 +606,7 @@ class SimConnection:
             audio_wanted = False
 
             while not self.closed:
-                fr = self.reader.read_frame()
+                fr = self.read_protocol_frame()
                 if fr is None:
                     break
                 t, payload = fr
@@ -538,6 +677,16 @@ class SimConnection:
                         self.look[field] = cmd.get(value)
                         log(f"команда: {field} -> {self.look[field]}")
                         self.send_streaming()
+                    elif name in MODE_COMMANDS:
+                        field = MODE_COMMANDS[name]
+                        self.look[field]["value"] = cmd.get("mode")
+                        log(f"команда: {field} -> {cmd.get('mode')}")
+                        self.send_streaming()
+                    elif name in ("set_manual_exposure", "set_manual_focus"):
+                        field = "manualExposure" if name == "set_manual_exposure" else "manualFocus"
+                        self.look[field].update({k: v for k, v in cmd.items() if k != "cmd"})
+                        log(f"команда: {field} -> {self.look[field]}")
+                        self.send_streaming()
         except OSError:
             pass
         finally:
@@ -567,13 +716,18 @@ def main():
     ap.add_argument("--temp", type=float, default=31.5)
     ap.add_argument("--thermal", default="none")
     ap.add_argument("--recover-sec", type=float, default=0, help="когда заряд и температура придут в норму")
+    ap.add_argument("--password", default="", help="пароль доступа: телефон требует шифрование AES-256-GCM (как в Android-приложении)")
     ap.add_argument("--no-audio", action="store_true", help="на телефоне нет разрешения на микрофон")
     ap.add_argument("--limit-kbit", type=int, default=0, help="пропускная способность «Wi-Fi»")
+    ap.add_argument("--outdated", action="store_true", help="приложение без appLevel: ПК предложит его обновить")
+    ap.add_argument("--picture", default="", help="картинка или видео вместо видео фронтальной камеры (например, портрет)")
     ap.add_argument("--v14", action="store_true", help="вести себя как версия 1.4")
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     default_ffmpeg = os.path.join(root, "third_party", "ffmpeg", "bin", "ffmpeg.exe")
     ap.add_argument("--ffmpeg", default=default_ffmpeg if os.path.exists(default_ffmpeg) else "ffmpeg")
     args = ap.parse_args()
+    global PICTURE
+    PICTURE = args.picture
     args.start = time.monotonic()
 
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

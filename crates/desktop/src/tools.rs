@@ -1,7 +1,8 @@
 //! Интерфейс настройки: камера, FFmpeg, установка на телефон, меню приложений.
 
-use crate::app::{caption, card, hint, primary, toggles, warning, ERROR_TEXT};
+use crate::app::{caption, card, hint, primary, toggles, warning};
 use crate::setup::{menu, phone, Outcome, Setup, State, Task};
+use crate::theme::colors;
 use crate::vcam::Problem;
 use eframe::egui::*;
 use qrcodegen::{QrCode, QrCodeEcc};
@@ -108,7 +109,7 @@ impl Tools {
         match &self.note {
             Some(Ok(text)) => caption(ui, text),
             Some(Err(text)) => {
-                ui.label(RichText::new(text).size(12.0).color(ERROR_TEXT));
+                ui.label(RichText::new(text).size(12.0).color(colors().error));
             }
             None => {}
         }
@@ -224,7 +225,9 @@ impl Tools {
                 ui.add(TextEdit::singleline(&mut self.password).password(true).desired_width(f32::INFINITY));
             if wrong {
                 ui.label(
-                    RichText::new(l.pick("Неверный пароль.", "Wrong password.")).size(12.0).color(ERROR_TEXT),
+                    RichText::new(l.pick("Неверный пароль.", "Wrong password."))
+                        .size(12.0)
+                        .color(colors().error),
                 );
             }
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -252,7 +255,7 @@ impl Tools {
             ui.label(RichText::new(l.pick("Установка на телефон", "Install on the phone")).size(16.0));
             match share {
                 Err(e) => {
-                    ui.label(RichText::new(e).size(12.0).color(ERROR_TEXT));
+                    ui.label(RichText::new(e).size(12.0).color(colors().error));
                 }
                 Ok(share) => {
                     caption(

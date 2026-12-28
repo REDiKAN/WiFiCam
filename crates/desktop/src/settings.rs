@@ -1,7 +1,9 @@
 //! Настройки приложения. Формат файла совместим с версиями 1.x (C#).
 
+use crate::looks::{Look, Preset};
 use crate::overlay::OverlaySettings;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use wificam_core::lang::Lang;
@@ -92,12 +94,35 @@ choice!(
     }
 );
 
+choice!(
+    /// Размытие фона за человеком.
+    BlurMode {
+        #[default]
+        Off = "off",
+        Light = "light",
+        Strong = "strong",
+    }
+);
+
 choice!(Language {
     #[default]
     System = "system",
     Ru = "ru",
     En = "en",
 });
+
+choice!(
+    /// Цвета интерфейса (`theme`).
+    Theme {
+        #[default]
+        Dark = "dark",
+        CorpBlue = "corp-blue",
+        Mono = "mono",
+        Sand = "sand",
+        Mint = "mint",
+        Lavender = "lavender",
+    }
+);
 
 impl Language {
     pub fn lang(self) -> Lang {
@@ -129,6 +154,12 @@ pub struct Settings {
     pub mirror_back: bool,
     pub last_phone_id: Option<String>,
     pub last_phone_name: Option<String>,
+    /// Второй телефон: подключён одновременно с первым и ждёт переключения.
+    pub second_phone_id: Option<String>,
+    pub second_phone_name: Option<String>,
+    /// Как снимать каждой камерой каждого телефона; ключ — «телефон|камера».
+    pub looks: BTreeMap<String, Look>,
+    pub presets: Vec<Preset>,
     /// Адрес, введённый вручную: телефон остаётся в списке и после перезапуска.
     pub manual_address: Option<String>,
     /// Искать телефоны, подключённые по USB.
@@ -143,6 +174,7 @@ pub struct Settings {
     /// Глобальное сочетание клавиш для шторки. В Linux система спрашивает о нём пользователя,
     /// поэтому включается только по кнопке.
     pub global_shortcut: bool,
+    pub blur: BlurMode,
     pub overlay: OverlaySettings,
     pub power_saver_enabled: bool,
     pub low_battery_percent: i32,
@@ -158,6 +190,10 @@ pub struct Settings {
     pub auto_update: bool,
     /// Версия 1.x писала «ru» всегда, выбора языка в ней не было.
     pub language: Language,
+    pub theme: Theme,
+    /// Пароль версий 1.6–1.7: при запуске переезжает к ключам (`pairing.json`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub stream_password: String,
 }
 
 impl Default for Settings {
@@ -172,6 +208,10 @@ impl Default for Settings {
             mirror_back: false,
             last_phone_id: None,
             last_phone_name: None,
+            second_phone_id: None,
+            second_phone_name: None,
+            looks: BTreeMap::new(),
+            presets: Vec::new(),
             manual_address: None,
             usb: false,
             adaptive_bitrate: true,
@@ -179,6 +219,7 @@ impl Default for Settings {
             tray_hint_shown: false,
             autostart: false,
             global_shortcut: cfg!(windows),
+            blur: BlurMode::Off,
             overlay: OverlaySettings::default(),
             power_saver_enabled: true,
             low_battery_percent: 20,
@@ -191,6 +232,8 @@ impl Default for Settings {
             audio_source: AudioSource::Mic,
             auto_update: true,
             language: Language::System,
+            theme: Theme::Dark,
+            stream_password: String::new(),
         }
     }
 }
@@ -311,6 +354,14 @@ mod tests {
         assert_eq!((o.clock_mode, o.clock_x, o.name_text.as_str()), (ClockMode::DateTime, 100.0, "Анна"));
         assert_eq!((o.frame_mode, o.name_y), (FrameMode::None, 70.0));
         assert_eq!(Settings::parse(&serde_json::to_vec(&s).unwrap()), Some(s));
+    }
+
+    #[test]
+    fn reads_v1_7_file() {
+        let s = Settings::parse(br#"{"Theme":"mint","EncryptStream":true,"StreamPassword":"1234"}"#).unwrap();
+        assert_eq!((s.theme, s.stream_password.as_str()), (Theme::Mint, "1234"));
+        assert_eq!(Settings::parse(br#"{"Theme":"pink"}"#).unwrap().theme, Theme::Dark);
+        assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("Password"));
     }
 
     #[test]

@@ -4,7 +4,9 @@ use ndk::native_window::NativeWindow;
 use ndk_sys::*;
 use std::collections::HashMap;
 use std::ffi::{c_int, c_void, CStr, CString};
+use std::mem::ManuallyDrop;
 use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{LazyLock, Mutex};
 
@@ -62,6 +64,53 @@ unsafe extern "C" fn on_disconnected(context: *mut c_void, _: *mut ACameraDevice
 
 unsafe extern "C" fn on_error(context: *mut c_void, _: *mut ACameraDevice, error: c_int) {
     notify(context, Some(error));
+}
+
+/// Что камера выбрала для последнего кадра: выдержка (нс), ISO и расстояние фокуса (биты f32).
+/// Камера всегда одна, поэтому хватает общих значений.
+static LAST_SHUTTER: AtomicI64 = AtomicI64::new(0);
+static LAST_ISO: AtomicI32 = AtomicI32::new(0);
+static LAST_FOCUS: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Measured {
+    pub shutter_ns: Option<i64>,
+    pub iso: Option<i32>,
+    pub focus: f32,
+}
+
+pub fn measured() -> Measured {
+    Measured {
+        shutter_ns: Some(LAST_SHUTTER.load(Ordering::Relaxed)).filter(|v| *v > 0),
+        iso: Some(LAST_ISO.load(Ordering::Relaxed)).filter(|v| *v > 0),
+        focus: f32::from_bits(LAST_FOCUS.load(Ordering::Relaxed)),
+    }
+}
+
+pub fn forget_measured() {
+    LAST_SHUTTER.store(0, Ordering::Relaxed);
+    LAST_ISO.store(0, Ordering::Relaxed);
+    LAST_FOCUS.store(0, Ordering::Relaxed);
+}
+
+unsafe extern "C" fn on_captured(
+    _: *mut c_void,
+    _: *mut ACameraCaptureSession,
+    _: *mut ACaptureRequest,
+    result: *const ACameraMetadata,
+) {
+    let Some(result) = NonNull::new(result.cast_mut()) else { return };
+    // SAFETY: результат принадлежит NDK и действителен до выхода из функции, освобождать его нельзя.
+    let m = ManuallyDrop::new(Metadata(result));
+    if let Some(&v) = m.i64s(Tag::ACAMERA_SENSOR_EXPOSURE_TIME).first() {
+        LAST_SHUTTER.store(v, Ordering::Relaxed);
+    }
+    if let Some(&v) = m.i32s(Tag::ACAMERA_SENSOR_SENSITIVITY).first() {
+        LAST_ISO.store(v, Ordering::Relaxed);
+    }
+    if let Some(&v) = m.f32s(Tag::ACAMERA_LENS_FOCUS_DISTANCE).first() {
+        LAST_FOCUS.store(v.to_bits(), Ordering::Relaxed);
+    }
 }
 
 unsafe extern "C" fn on_session_state(_: *mut c_void, _: *mut ACameraCaptureSession) {}
@@ -196,6 +245,13 @@ owned!(Target, ACameraOutputTarget, ACameraOutputTarget_free);
 owned!(Container, ACaptureSessionOutputContainer, ACaptureSessionOutputContainer_free);
 owned!(Output, ACaptureSessionOutput, ACaptureSessionOutput_free);
 
+#[derive(Clone, Copy, Debug)]
+pub struct Sensor {
+    pub iso: i32,
+    pub shutter_ns: i64,
+    pub frame_ns: i64,
+}
+
 /// Открытая камера, снимающая в одну поверхность. Порядок полей — порядок освобождения.
 pub struct Capture {
     session: Option<CaptureSession>,
@@ -246,8 +302,35 @@ impl Capture {
             ACaptureRequest_setEntry_i32(self.request.0.as_ptr(), tag.0, v.len() as u32, v.as_ptr())
         })
     }
+    pub fn set_i64(&mut self, tag: Tag, v: i64) -> Result<()> {
+        check("setEntry", unsafe { ACaptureRequest_setEntry_i64(self.request.0.as_ptr(), tag.0, 1, &v) })
+    }
     pub fn set_f32(&mut self, tag: Tag, v: f32) -> Result<()> {
         check("setEntry", unsafe { ACaptureRequest_setEntry_float(self.request.0.as_ptr(), tag.0, 1, &v) })
+    }
+
+    /// Выдержка, ISO и длительность кадра, которые сейчас записаны в запросе.
+    pub fn sensor(&self) -> Option<Sensor> {
+        let entry = |tag: Tag, kind: u32| {
+            // SAFETY: запрос жив, данные читаются сразу; тип и количество проверены.
+            unsafe {
+                let mut e: ACameraMetadata_const_entry = std::mem::zeroed();
+                let s = ACaptureRequest_getConstEntry(self.request.0.as_ptr(), tag.0, &mut e);
+                (s == camera_status_t::ACAMERA_OK && e.count > 0 && e.type_ as u32 == kind).then_some(e)
+            }
+        };
+        let i64_ = |tag| entry(tag, 3).map(|e| unsafe { *e.data.i64_ });
+        Some(Sensor {
+            iso: entry(Tag::ACAMERA_SENSOR_SENSITIVITY, 1).map(|e| unsafe { *e.data.i32_ })?,
+            shutter_ns: i64_(Tag::ACAMERA_SENSOR_EXPOSURE_TIME)?,
+            frame_ns: i64_(Tag::ACAMERA_SENSOR_FRAME_DURATION)?,
+        })
+    }
+
+    pub fn set_sensor(&mut self, s: Sensor) -> Result<()> {
+        self.set_i32s(Tag::ACAMERA_SENSOR_SENSITIVITY, &[s.iso])?;
+        self.set_i64(Tag::ACAMERA_SENSOR_EXPOSURE_TIME, s.shutter_ns)?;
+        self.set_i64(Tag::ACAMERA_SENSOR_FRAME_DURATION, s.frame_ns)
     }
 
     /// Создаёт сессию и запускает повторяющийся запрос.
@@ -273,8 +356,19 @@ impl Capture {
 
     /// Применяет изменения запроса ко всем следующим кадрам.
     pub fn apply(&mut self) -> Result<()> {
+        let mut callbacks = ACameraCaptureSession_captureCallbacks {
+            context: ptr::null_mut(),
+            onCaptureStarted: None,
+            onCaptureProgressed: None,
+            onCaptureCompleted: Some(on_captured),
+            onCaptureFailed: None,
+            onCaptureSequenceCompleted: None,
+            onCaptureSequenceAborted: None,
+            onCaptureBufferLost: None,
+        };
+        // SAFETY: NDK копирует структуру обратных вызовов.
         self.submit("setRepeatingRequest", |s, r| unsafe {
-            ACameraCaptureSession_setRepeatingRequest(s, ptr::null_mut(), 1, r, ptr::null_mut())
+            ACameraCaptureSession_setRepeatingRequest(s, &mut callbacks, 1, r, ptr::null_mut())
         })
     }
 

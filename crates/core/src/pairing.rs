@@ -4,9 +4,11 @@
 //! получают общий ключ по SPAKE2: подслушанный обмен не позволяет подобрать код перебором, на каждую
 //! попытку нужен новый запрос к телефону. Дальше ПК доказывает знание ключа (HMAC), не передавая его.
 //!
-//! Само видео не шифруется: сопряжение решает, кому телефон его отдаёт.
+//! Из того же ключа и случайных данных обеих сторон получаются ключи, которыми после `Done` шифруется
+//! всё соединение (`secure`).
 
 use crate::proto::Hello;
+use crate::secure::{Cipher, Ciphers, Key};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -25,8 +27,6 @@ const PROOF_TIMEOUT: Duration = Duration::from_secs(10);
 /// Сколько телефон ждёт ввода кода или ответа пользователя.
 const USER_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_NAME: usize = 40;
-
-pub type Key = [u8; 32];
 
 /// Сообщение AUTH; двоичные данные — в шестнадцатеричном виде.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,6 +93,12 @@ impl Exchange<'_> {
         hex(&self.hmac(key, role).finalize().into_bytes())
     }
 
+    /// Шифры соединения глазами ПК.
+    fn ciphers(&self, key: &Key) -> Ciphers {
+        let cipher = |direction| Cipher::new(&self.hmac(key, direction).finalize().into_bytes().into());
+        Ciphers { send: cipher("pc-to-phone"), receive: cipher("phone-to-pc") }
+    }
+
     fn verify(&self, key: &Key, role: &str, mac: &str) -> bool {
         unhex(mac).is_some_and(|m| self.hmac(key, role).verify_slice(&m).is_ok())
     }
@@ -114,6 +120,8 @@ pub struct Reply {
     pub auth: Auth,
     pub key: Key,
     pub phone: String,
+    /// Действуют с подтверждения.
+    pub ciphers: Ciphers,
     done: String,
 }
 
@@ -128,7 +136,8 @@ pub fn prove(key: Key, pc: &str, phone: &str, challenge: &str) -> Reply {
     let nonce = random_id();
     let e = Exchange { pc, phone, from_phone: challenge, from_pc: &nonce };
     let (mac, done) = (e.mac(&key, "pc"), e.mac(&key, "phone"));
-    Reply { auth: Auth::Proof { nonce, mac }, key, phone: phone.into(), done }
+    let ciphers = e.ciphers(&key);
+    Reply { auth: Auth::Proof { nonce, mac }, key, phone: phone.into(), ciphers, done }
 }
 
 /// Ответ на введённый код; `None` — телефон прислал испорченные данные.
@@ -139,7 +148,8 @@ pub fn answer(code: &str, pc: &str, phone: &str, message: &str) -> Option<Reply>
     let key = finish(state, message)?;
     let e = Exchange { pc, phone, from_phone: message, from_pc: &ours };
     let (mac, done) = (e.mac(&key, "pc"), e.mac(&key, "phone"));
-    Some(Reply { auth: Auth::Answer { message: ours, mac }, key, phone: phone.into(), done })
+    let ciphers = e.ciphers(&key);
+    Some(Reply { auth: Auth::Answer { message: ours, mac }, key, phone: phone.into(), ciphers, done })
 }
 
 // ---------------------------------------------------------------- телефон
@@ -151,6 +161,8 @@ pub enum Prompt {
     Code { pc: String, code: String },
     /// Версия для ПК не умеет сопряжение: решает пользователь телефона.
     Allow { pc: String },
+    /// Версия 1.6–1.7 для ПК подключается с паролем, но не с тем, что у телефона.
+    Password { pc: String, password: String },
 }
 
 /// Соединение и экран телефона.
@@ -158,6 +170,8 @@ pub trait Host {
     /// Ждёт сообщение недолго (доли секунды); `None` — его пока нет.
     fn receive(&mut self) -> io::Result<Option<Auth>>;
     fn send(&mut self, auth: &Auth) -> io::Result<()>;
+    /// `Done` отправлено: всё следующее в обе стороны шифруется.
+    fn secure(&mut self, ciphers: Ciphers);
     /// Экран приложения виден: только тогда есть смысл принимать код.
     fn visible(&self) -> bool;
     fn show(&mut self, prompt: Option<Prompt>);
@@ -212,6 +226,14 @@ pub fn guard(
     }
 }
 
+/// Подтверждает доступ и включает шифрование.
+fn admit(host: &mut impl Host, e: &Exchange, key: &Key) -> io::Result<()> {
+    host.send(&Auth::Done { mac: e.mac(key, "phone") })?;
+    let Ciphers { send, receive } = e.ciphers(key);
+    host.secure(Ciphers { send: receive, receive: send });
+    Ok(())
+}
+
 fn refuse(host: &mut impl Host, hello: &Hello, access: Access) -> io::Result<Access> {
     if hello.pairing != 0 {
         host.send(&Auth::Refused)?;
@@ -263,7 +285,7 @@ fn known(host: &mut impl Host, keys: &Keys, phone: &str, pc: &str) -> Result<boo
                 let e = Exchange { pc, phone, from_phone: &challenge, from_pc: &nonce };
                 let ok = e.verify(&key, "pc", &mac);
                 if ok {
-                    host.send(&Auth::Done { mac: e.mac(&key, "phone") })?;
+                    admit(host, &e, &key)?;
                 }
                 return Ok(ok);
             }
@@ -296,7 +318,7 @@ fn pair(host: &mut impl Host, keys: &Keys, phone: &str, pc: &str, label: String)
         let e = Exchange { pc, phone, from_phone: &ours, from_pc: &message };
         if let Some(key) = finish(state, &message).filter(|k| e.verify(k, "pc", &mac)) {
             keys.remember(pc, &label, &key);
-            host.send(&Auth::Done { mac: e.mac(&key, "phone") })?;
+            admit(host, &e, &key)?;
             return Ok(Access::Granted);
         }
     }
@@ -318,6 +340,10 @@ struct Stored {
     /// Собственный идентификатор ПК.
     id: String,
     peers: BTreeMap<String, Peer>,
+    /// ПК: пароли телефонов с версией 1.6–1.7. Пустой ключ — пароль из настроек ПК-версии 1.6–1.7.
+    passwords: BTreeMap<String, String>,
+    /// Телефон: пароль для ПК с версией 1.6–1.7.
+    own_password: String,
 }
 
 /// Ключи сопряжённых устройств. Файл доступен только владельцу.
@@ -349,6 +375,33 @@ impl Keys {
         unhex(&self.data.lock().unwrap().peers.get(peer)?.key)?.try_into().ok()
     }
 
+    /// Пароль телефона с версией 1.6–1.7.
+    pub fn password(&self, phone: &str) -> Option<String> {
+        self.data.lock().unwrap().passwords.get(phone).cloned()
+    }
+
+    pub fn set_password(&self, phone: &str, password: Option<&str>) {
+        if self.password(phone).as_deref() == password {
+            return;
+        }
+        self.change(|d| match password {
+            Some(p) => drop(d.passwords.insert(phone.into(), p.into())),
+            None => drop(d.passwords.remove(phone)),
+        });
+    }
+
+    /// Пароль, который телефон называет компьютерам с версией 1.6–1.7. Придумывается один раз и
+    /// достаточно длинный, чтобы его не подобрали по подслушанному обмену.
+    pub fn own_password(&self) -> String {
+        if self.data.lock().unwrap().own_password.is_empty() {
+            // без похожих друг на друга знаков; лёгкая неравномерность остатка здесь неважна
+            const CHARS: &[u8] = b"abcdefghkmnpqrstuvwxyz23456789";
+            let password = random::<10>().map(|b| CHARS[b as usize % CHARS.len()] as char);
+            self.change(|d| d.own_password = password.iter().collect());
+        }
+        self.data.lock().unwrap().own_password.clone()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.data.lock().unwrap().peers.is_empty()
     }
@@ -359,7 +412,11 @@ impl Keys {
     }
 
     pub fn forget_all(&self) {
-        self.change(|d| d.peers.clear());
+        // и пароль: компьютеры, которые его знают, тоже больше не подключатся
+        self.change(|d| {
+            d.peers.clear();
+            d.own_password.clear();
+        });
     }
 
     fn change(&self, f: impl FnOnce(&mut Stored)) {
@@ -392,6 +449,7 @@ fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secure;
     use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
     use std::sync::Arc;
 
@@ -401,6 +459,7 @@ mod tests {
         shown: Arc<Mutex<Vec<Option<Prompt>>>>,
         visible: bool,
         decision: Option<bool>,
+        ciphers: Arc<Mutex<Option<Ciphers>>>,
     }
 
     impl Host for Fake {
@@ -415,6 +474,9 @@ mod tests {
             // через JSON, как в сети
             let json = serde_json::to_vec(auth).unwrap();
             self.tx.send(serde_json::from_slice(&json).unwrap()).map_err(|_| io::ErrorKind::BrokenPipe.into())
+        }
+        fn secure(&mut self, ciphers: Ciphers) {
+            *self.ciphers.lock().unwrap() = Some(ciphers);
         }
         fn visible(&self) -> bool {
             self.visible
@@ -433,17 +495,29 @@ mod tests {
         rx: Receiver<Auth>,
         shown: Arc<Mutex<Vec<Option<Prompt>>>>,
         phone: std::thread::JoinHandle<io::Result<Access>>,
+        ciphers: Arc<Mutex<Option<Ciphers>>>,
     }
 
     impl Pc {
         fn connect(keys: &Arc<Keys>, hello: Hello, allowed: bool, decision: Option<bool>) -> Self {
             let ((tx, rx), (tx2, rx2)) = (channel(), channel());
             let shown = Arc::new(Mutex::new(Vec::new()));
-            let mut host = Fake { rx, tx: tx2, shown: shown.clone(), visible: true, decision };
+            let ciphers = Arc::new(Mutex::new(None));
+            let mut host =
+                Fake { rx, tx: tx2, shown: shown.clone(), visible: true, decision, ciphers: ciphers.clone() };
             let keys = keys.clone();
             let phone =
                 std::thread::spawn(move || guard(&mut host, &keys, "phone", &hello, "10.0.0.2", allowed));
-            Self { tx, rx: rx2, shown, phone }
+            Self { tx, rx: rx2, shown, phone, ciphers }
+        }
+        /// Обе стороны получили одни и те же ключи.
+        fn check_encryption(&self, mut ours: Ciphers) {
+            let mut theirs = self.ciphers.lock().unwrap().take().unwrap();
+            for (from, to) in [(&mut ours.send, &mut theirs.receive), (&mut theirs.send, &mut ours.receive)] {
+                let mut wire = Vec::new();
+                secure::write(&mut wire, Some(from), 1, &[b"text"]).unwrap();
+                assert_eq!(secure::read(&mut &wire[..], Some(to), 100).unwrap(), (1, b"text".to_vec()));
+            }
         }
         fn code(&self) -> String {
             match self.shown.lock().unwrap().last().unwrap() {
@@ -479,6 +553,10 @@ mod tests {
         pc.tx.send(good.auth.clone()).unwrap();
         let Auth::Done { mac } = pc.rx.recv().unwrap() else { panic!() };
         assert!(good.confirmed_by(&mac) && !good.confirmed_by("00"));
+        while pc.ciphers.lock().unwrap().is_none() {
+            std::thread::yield_now();
+        }
+        pc.check_encryption(good.ciphers);
         assert_eq!(pc.phone.join().unwrap().unwrap(), Access::Granted);
         assert_eq!(keys.get("pc"), Some(good.key));
         let shown = pc.shown.lock().unwrap();
@@ -558,7 +636,14 @@ mod tests {
         }
         let again = Keys::load(Some(path));
         assert_eq!((again.own_id(), again.get("phone")), (keys.own_id(), Some([9; 32])));
+        let password = again.own_password();
+        assert!(password.len() == 10 && password == again.own_password());
+        again.set_password("old", Some("1234"));
+        assert_eq!(again.password("old").as_deref(), Some("1234"));
+        again.set_password("old", None);
+        assert_eq!(again.password("old"), None);
         again.forget_all();
+        assert_ne!(password, again.own_password());
         assert!(again.is_empty() && again.get("phone").is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }

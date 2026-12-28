@@ -233,7 +233,7 @@ pub fn set_state(s: UiState) {
 
 fn notification_text(s: &UiState) -> String {
     let l = *lock(&LANG);
-    if let Some(Prompt::Code { pc, .. } | Prompt::Allow { pc }) = &s.prompt {
+    if let Some(Prompt::Code { pc, .. } | Prompt::Allow { pc } | Prompt::Password { pc, .. }) = &s.prompt {
         let text = l.pick("хочет подключиться. Откройте WiFiCam", "wants to connect. Open WiFiCam");
         return format!("{pc} {text}");
     }

@@ -1,7 +1,8 @@
-//! Сетевой протокол WiFiCam (совместим с версиями 1.1–1.4).
+//! Сетевой протокол WiFiCam (совместим с версиями 1.1–1.7).
 //!
 //! TCP-сообщение: `[u8 type][u32 len LE][payload]`.
 
+pub use crate::tuning::*;
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
@@ -14,6 +15,13 @@ pub const MSG_CONTROL: u8 = 0x02;
 pub const MSG_STATUS: u8 = 0x03;
 /// Сопряжение, в обе стороны: `pairing::Auth`. Приходит до первого STATUS.
 pub const MSG_AUTH: u8 = 0x04;
+/// Пароль версий 1.6–1.7 (`secure`): ПК → телефон, первым сообщением вместо HELLO, поэтому с AUTH
+/// не путается.
+pub const MSG_AUTH_INIT: u8 = 0x04;
+/// Телефон → ПК.
+pub const MSG_AUTH_CHALLENGE: u8 = 0x05;
+/// ПК → телефон. Всё после него зашифровано.
+pub const MSG_AUTH_FINISH: u8 = 0x06;
 pub const MSG_VIDEO: u8 = 0x10;
 pub const MSG_CONFIG: u8 = 0x11;
 pub const MSG_AUDIO: u8 = 0x12;
@@ -419,6 +427,32 @@ pub enum Control {
     SetStabilization {
         enabled: bool,
     },
+    /// Без `iso` и `shutter` (мкс) остаются прежние значения, а при включении — те, что подобрала автоматика.
+    SetManualExposure {
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        iso: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shutter: Option<u32>,
+    },
+    /// Без `distance` (диоптрии) — так же.
+    SetManualFocus {
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distance: Option<f64>,
+    },
+    SetFlicker {
+        mode: Flicker,
+    },
+    SetNoiseReduction {
+        mode: Processing,
+    },
+    SetSharpness {
+        mode: Processing,
+    },
+    SetEffect {
+        mode: Effect,
+    },
     SetBitrate {
         bitrate: u32,
     },
@@ -441,6 +475,9 @@ pub const STATE_DISCONNECTED: &str = "disconnected";
 #[serde(default, rename_all = "camelCase")]
 pub struct Status {
     pub state: String,
+    /// `APP_LEVEL` телефона; нет поля — приложение старее, чем эта проверка.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_level: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera: Option<CameraSide>,
     pub width: u32,
@@ -480,6 +517,8 @@ pub struct Status {
     pub focus_lock: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stabilization: Option<bool>,
+    #[serde(flatten)]
+    pub tuning: Tuning,
     /// Кодек следующих за этим сообщением данных; нет поля — H.264.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codec: Option<Codec>,
@@ -500,6 +539,9 @@ pub struct Status {
     #[serde(flatten)]
     pub audio: Audio,
 }
+
+/// Растёт, когда телефон и ПК учатся чему-то вместе: по нему видно, что одну из программ пора обновить.
+pub const APP_LEVEL: u32 = 1;
 
 /// Питание и нагрев телефона.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

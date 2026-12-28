@@ -3,6 +3,7 @@
 
 mod app;
 mod audio;
+mod blur;
 mod client;
 mod decoder;
 mod discovery;
@@ -10,6 +11,7 @@ mod engine;
 mod hotkey;
 mod instance;
 mod log;
+mod looks;
 mod mkv;
 mod overlay;
 mod pipeline;
@@ -20,6 +22,7 @@ mod settings;
 mod settings_ui;
 mod setup;
 mod stats;
+mod theme;
 mod tools;
 mod tray;
 mod update;
@@ -35,20 +38,25 @@ const HELP: &str = "\
 WiFiCam — камера Android-телефона как веб-камера / Android phone as a webcam
 
 wificam [--connect IP[:PORT]] [--minimized]
-wificam --shutter
+wificam --shutter | --switch | --camera
 
   --connect    подключиться по адресу, если поиск в сети не находит телефон
                connect to this address when discovery does not find the phone
   --minimized  запустить в трее, без окна
                start in the tray, without a window
   --shutter    закрыть или открыть шторку в уже запущенной программе
-               close or open the shutter in the running program";
+               close or open the shutter in the running program
+  --switch     показать второй телефон вместо первого в уже запущенной программе
+               switch to the second phone in the running program
+  --camera     сменить камеру телефона: основная или фронтальная
+               flip between the back and front camera in the running program";
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
     phone: Option<Phone>,
     minimized: bool,
-    shutter: bool,
+    /// Команда уже запущенной программе.
+    command: Option<Action>,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -62,7 +70,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
                 parsed.phone = Some(Phone::manual(addr));
             }
             "--minimized" => parsed.minimized = true,
-            "--shutter" => parsed.shutter = true,
+            "--shutter" => parsed.command = Some(Action::Shutter),
+            "--switch" => parsed.command = Some(Action::Switch),
+            "--camera" => parsed.command = Some(Action::Camera),
             _ => return Err(HELP.into()),
         }
     }
@@ -71,8 +81,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
 
 /// Передаёт просьбу уже запущенной программе; `true` — она её приняла.
 fn hand_over(args: &Args) -> bool {
-    if args.shutter {
-        return instance::send(Some(&Action::Shutter));
+    if args.command.is_some() {
+        return instance::send(args.command.as_ref());
     }
     match &args.phone {
         Some(p) => instance::send(Some(&Action::Connect(p.addr.to_string()))),
@@ -98,7 +108,7 @@ fn main() -> ExitCode {
     if hand_over(&args) {
         return ExitCode::SUCCESS;
     }
-    if args.shutter {
+    if args.command.is_some() {
         eprintln!("WiFiCam не запущен / WiFiCam is not running");
         return ExitCode::FAILURE;
     }
@@ -126,9 +136,12 @@ fn main() -> ExitCode {
         }
         visible = true;
     }
+    engine.hotkey.release();
     let mut session = engine.session.lock().unwrap();
     session.flush();
     session.pipeline.recorder.finish();
+    // прошлая запись второго телефона может ещё дописываться
+    session.with_other(|s| s.pipeline.recorder.finish());
     result
 }
 
@@ -166,7 +179,10 @@ mod tests {
         assert_eq!(parse(&[]), Ok(Args::default()));
         assert_eq!(addr(&["--connect", "10.0.0.2"]), "10.0.0.2:45891".parse().unwrap());
         assert_eq!(addr(&["--connect", "10.0.0.2:5"]), "10.0.0.2:5".parse().unwrap());
-        assert!(parse(&["--minimized"]).unwrap().minimized && parse(&["--shutter"]).unwrap().shutter);
+        assert!(parse(&["--minimized"]).unwrap().minimized);
+        assert_eq!(parse(&["--shutter"]).unwrap().command, Some(Action::Shutter));
+        assert_eq!(parse(&["--switch"]).unwrap().command, Some(Action::Switch));
+        assert_eq!(parse(&["--camera"]).unwrap().command, Some(Action::Camera));
         for bad in [&["--connect"][..], &["--connect", "phone"], &["-x"]] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }

@@ -78,7 +78,7 @@ struct State {
 
 #[derive(Default)]
 pub struct Audio {
-    pub buffer: Arc<AudioBuffer>,
+    buffer: Mutex<Arc<AudioBuffer>>,
     state: Mutex<State>,
 }
 
@@ -90,18 +90,30 @@ fn level_db(samples: &[i16]) -> f32 {
 }
 
 impl Audio {
+    pub fn buffer(&self) -> Arc<AudioBuffer> {
+        self.buffer.lock().unwrap().clone()
+    }
+
+    pub fn swap_output(&self, other: &Self) {
+        let _busy = (self.state.lock().unwrap(), other.state.lock().unwrap());
+        let (mut a, mut b) = (self.buffer.lock().unwrap(), other.buffer.lock().unwrap());
+        a.clear();
+        b.clear();
+        std::mem::swap(&mut *a, &mut *b);
+    }
+
     /// Новая сессия: звук прежнего соединения больше не принимается.
     pub fn reset(&self, session: u64) {
         let mut s = self.state.lock().unwrap();
         *s = State { session, muted: s.muted, ..State::default() };
-        self.buffer.clear();
+        self.buffer().clear();
     }
 
     /// Телефон при этом тоже выключает микрофон, но уже отправленное нужно отбросить.
     pub fn set_muted(&self, muted: bool) {
         self.state.lock().unwrap().muted = muted;
         if muted {
-            self.buffer.clear();
+            self.buffer().clear();
         }
     }
 
@@ -142,7 +154,7 @@ impl Audio {
         let k = if now > before { 0.55 } else { 0.2 };
         s.level = before + (now - before) * k;
         s.last = Some(Instant::now());
-        self.buffer.push(&s.pcm);
+        self.buffer().push(&s.pcm);
     }
 
     /// Уровень в дБ; `None` — звук не идёт.

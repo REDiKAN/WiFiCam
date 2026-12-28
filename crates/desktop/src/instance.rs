@@ -20,6 +20,8 @@ fn encode(action: &Action) -> Option<String> {
     Some(match action {
         Action::Open => "open".into(),
         Action::Shutter => "shutter".into(),
+        Action::Switch => "switch".into(),
+        Action::Camera => "camera".into(),
         Action::Connect(address) => format!("connect {address}"),
         _ => return None,
     })
@@ -29,6 +31,8 @@ fn decode(line: &str) -> Option<Action> {
     Some(match line.trim().split_once(' ').unwrap_or((line.trim(), "")) {
         ("open", _) => Action::Open,
         ("shutter", _) => Action::Shutter,
+        ("switch", _) => Action::Switch,
+        ("camera", _) => Action::Camera,
         ("connect", a) => Action::Connect(a.into()),
         // только проверка, что программа работает
         ("ping", _) => return None,
@@ -98,7 +102,13 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         listen_at(&file, Arc::new(move |a| tx.send(a).unwrap())).unwrap();
         assert!(send_to(&file, None));
-        for a in [Action::Open, Action::Shutter, Action::Connect("10.0.0.2:5".into())] {
+        for a in [
+            Action::Open,
+            Action::Shutter,
+            Action::Switch,
+            Action::Camera,
+            Action::Connect("10.0.0.2:5".into()),
+        ] {
             assert!(send_to(&file, Some(&a)));
             assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), a);
         }

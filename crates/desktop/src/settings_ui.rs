@@ -1,13 +1,17 @@
 //! Страница настроек. Занимает место панели управления, поэтому превью остаётся на виду,
 //! и оверлеи видны на нём сразу.
 
-use crate::app::{camera_label, caption, card, hint, primary, slider, toggles, warning, ERROR_TEXT};
+use crate::app::{
+    bitrate_row, camera_label, caption, card, codec_row, hint, manual_rows, picture_card, primary,
+    rotation_card, slider, stabilization_row, toggles, warning,
+};
 use crate::audio::SILENCE_DB;
 use crate::engine::Engine;
 use crate::hotkey;
 use crate::overlay::{open_image, ClockMode, FrameMode, OverlaySettings};
 use crate::session::{Link, Session};
-use crate::settings::{Language, SaverAction, Settings, LOW_BATTERY, OVERHEAT};
+use crate::settings::{Language, SaverAction, Settings, Theme, LOW_BATTERY, OVERHEAT};
+use crate::theme::colors;
 use crate::update::{self, PROJECT};
 use eframe::egui::*;
 use std::path::PathBuf;
@@ -18,9 +22,11 @@ use wificam_core::proto::{AudioSource, CameraSide, Thermal};
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Tab {
     General,
+    Camera,
     Overlays,
     Battery,
     Sound,
+    Themes,
     Updates,
 }
 
@@ -43,6 +49,10 @@ impl Page {
         Self { tab: Tab::General, picking: None, error: None }
     }
 
+    pub fn camera() -> Self {
+        Self { tab: Tab::Camera, ..Self::new() }
+    }
+
     /// `false` — пользователь закрыл настройки.
     pub fn show(&mut self, ui: &mut Ui, s: &mut Session, engine: Option<&Engine>) -> bool {
         let l = s.lang;
@@ -54,27 +64,35 @@ impl Page {
                 open = !ui.add(done).clicked();
             });
         });
-        let tabs = [Tab::General, Tab::Overlays, Tab::Battery, Tab::Sound, Tab::Updates];
+        let tabs =
+            [Tab::General, Tab::Camera, Tab::Overlays, Tab::Battery, Tab::Sound, Tab::Themes, Tab::Updates];
         let names = l.pick(
-            ["Общие", "Оверлеи", "Батарея", "Звук", "Обновления"],
-            ["General", "Overlays", "Battery", "Sound", "Updates"],
+            ["Общие", "Камера", "Оверлеи", "Батарея", "Звук", "Темы", "Обновления"],
+            ["General", "Camera", "Overlays", "Battery", "Sound", "Themes", "Updates"],
         );
-        let buttons = std::array::from_fn::<_, 5, _>(|i| (names[i], self.tab == tabs[i], true, ""));
+        let buttons = std::array::from_fn::<_, 7, _>(|i| (names[i], self.tab == tabs[i], true, ""));
         if let Some(i) = toggles(ui, buttons) {
             self.tab = tabs[i];
             self.error = None;
         }
         ui.spacing_mut().item_spacing.y = 8.0;
+        if self.tab == Tab::Camera {
+            // меняет сессию сама, копия настроек затёрла бы изменения
+            camera(ui, s);
+            return open;
+        }
         let mut new = s.settings.clone();
         match self.tab {
+            Tab::Camera => {}
             Tab::General => self.general(ui, l, &mut new, engine),
             Tab::Overlays => self.overlays(ui, l, &mut new.overlay),
             Tab::Battery => battery(ui, s, &mut new),
             Tab::Sound => sound(ui, s, &mut new),
+            Tab::Themes => themes(ui, l, &mut new.theme),
             Tab::Updates => updates(ui, l, &mut new, engine),
         }
         if let Some(e) = &self.error {
-            ui.label(RichText::new(e).size(12.0).color(ERROR_TEXT));
+            ui.label(RichText::new(e).size(12.0).color(colors().error));
         }
         s.update_settings(|old| *old = new);
         open
@@ -125,7 +143,7 @@ impl Page {
                 ui.checkbox(&mut s.mirror_back, camera_label(l, CameraSide::Back));
             });
         });
-        card(ui, l.pick("КЛАВИША ДЛЯ ШТОРКИ", "SHUTTER KEY"), |ui| {
+        card(ui, l.pick("ГЛОБАЛЬНЫЕ КЛАВИШИ", "GLOBAL SHORTCUTS"), |ui| {
             shortcut(ui, l, s, engine)
         });
         card(ui, l.pick("ЯЗЫК", "LANGUAGE"), |ui| {
@@ -290,12 +308,22 @@ fn text_row(ui: &mut Ui, name: &str, show: &mut bool, text: &mut String) {
 fn shortcut(ui: &mut Ui, l: Lang, s: &mut Settings, engine: Option<&Engine>) {
     let state = engine.map(|e| e.hotkey.state()).unwrap_or_default();
     match &state {
-        hotkey::State::Active(name) if name.is_empty() => {
-            caption(ui, l.pick("Клавиша работает в любой программе.", "The shortcut works in any program."));
+        hotkey::State::Active(keys) if *keys == hotkey::Keys::default() => {
+            caption(ui, l.pick("Клавиши работают в любой программе.", "The shortcuts work in any program."));
         }
-        hotkey::State::Active(name) => {
-            let text = l.pick("закрывает камеру в любой программе", "blanks the camera from any program");
-            caption(ui, &format!("{name} — {text}"));
+        hotkey::State::Active(keys) => {
+            let all = [
+                (&keys.shutter, l.pick("закрывает камеру", "blanks the camera")),
+                (
+                    &keys.camera,
+                    l.pick("основная или фронтальная камера", "flips between back and front camera"),
+                ),
+                (&keys.switch, l.pick("переключает телефоны", "switches between two phones")),
+            ];
+            for (key, text) in all.iter().filter(|(key, _)| !key.is_empty()) {
+                caption(ui, &format!("{key} — {text}"));
+            }
+            hint(ui, l.pick("Работают в любой программе.", "They work in any program."));
         }
         hotkey::State::Waiting => {
             caption(ui, l.pick("Ответьте на вопрос системы…", "Answer the system's question…"));
@@ -325,8 +353,8 @@ fn shortcut(ui: &mut Ui, l: Lang, s: &mut Settings, engine: Option<&Engine>) {
             hint(
                 ui,
                 l.pick(
-                    "Клавишу можно назначить и в настройках рабочего стола, команда: wificam --shutter",
-                    "You can also assign a key in your desktop settings, command: wificam --shutter",
+                    "Клавишу можно назначить и в настройках рабочего стола, команды: wificam --shutter, --camera и --switch",
+                    "You can also assign a key in your desktop settings, commands: wificam --shutter, --camera and --switch",
                 ),
             );
         }
@@ -446,6 +474,26 @@ fn threshold(
     }
 }
 
+/// Настройки съёмки, которые меняют редко.
+fn camera(ui: &mut Ui, s: &mut Session) {
+    let l = s.lang;
+    ui.columns(2, |c| {
+        let [left, right] = c else { return };
+        left.spacing_mut().item_spacing.y = 8.0;
+        right.spacing_mut().item_spacing.y = 8.0;
+        card(left, l.pick("ПОВОРОТ И ОРИЕНТАЦИЯ", "ROTATION"), |ui| rotation_card(ui, s));
+        card(left, l.pick("РУЧНАЯ СЪЁМКА", "MANUAL CONTROL"), |ui| {
+            manual_rows(ui, s);
+            stabilization_row(ui, s);
+        });
+        card(right, l.pick("ОБРАБОТКА КАРТИНКИ", "PICTURE"), |ui| picture_card(ui, s));
+        card(left, l.pick("КАЧЕСТВО ВИДЕО", "VIDEO QUALITY"), |ui| {
+            bitrate_row(ui, s);
+            codec_row(ui, s);
+        });
+    });
+}
+
 fn sound(ui: &mut Ui, session: &Session, s: &mut Settings) {
     let l = session.lang;
     card(ui, l.pick("МИКРОФОН ТЕЛЕФОНА", "PHONE MICROPHONE"), |ui| {
@@ -557,12 +605,60 @@ fn level_meter(ui: &mut Ui, level: Option<f32>) {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::hover());
     let db = level.unwrap_or(SILENCE_DB);
     r.widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, format!("{db:.0} dB")));
-    ui.painter().rect_filled(rect, 5, Color32::from_rgb(0x0E, 0x13, 0x1B));
+    ui.painter().rect_filled(rect, 5, colors().list);
     let part = (1.0 - db / SILENCE_DB).clamp(0.0, 1.0);
-    let color =
-        if db > -6.0 { Color32::from_rgb(0xF0, 0xB4, 0x3C) } else { Color32::from_rgb(0x3F, 0xD1, 0x8A) };
+    let color = if db > -6.0 { colors().yellow } else { colors().green };
     let filled = Rect::from_min_size(rect.min, vec2(rect.width() * part, rect.height()));
     ui.painter().rect_filled(filled, 5, color);
+}
+
+fn themes(ui: &mut Ui, l: Lang, current: &mut Theme) {
+    card(ui, l.pick("ТЕМА", "THEME"), |ui| {
+        for row in Theme::ALL.chunks(2) {
+            ui.columns(2, |c| {
+                for (ui, theme) in c.iter_mut().zip(row) {
+                    if theme_tile(ui, *theme, l, *current == *theme).clicked() {
+                        *current = *theme;
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Окно программы в миниатюре: превью, панель с текстом и главная кнопка.
+fn theme_tile(ui: &mut Ui, theme: Theme, l: Lang, selected: bool) -> Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 112.0), Sense::click());
+    r.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, theme.name(l)));
+    let (c, now, p) = (theme.palette(), colors(), ui.painter());
+    let border = match (selected, r.hovered() || r.has_focus()) {
+        (true, _) => Stroke::new(2.0, now.checked_border),
+        (_, true) => Stroke::new(1.0, now.checked_border),
+        _ => Stroke::new(1.0, now.control_border),
+    };
+    p.rect(rect, 8, now.control, border, StrokeKind::Inside);
+    let window = Rect::from_min_max(rect.min + vec2(8.0, 8.0), rect.max - vec2(8.0, 30.0));
+    p.rect(window, 5, c.window, Stroke::new(1.0, c.card_border), StrokeKind::Inside);
+    let inner = window.shrink(7.0);
+    let (video, side) = inner.split_left_right_at_fraction(0.55);
+    p.rect_filled(video, 3, c.preview);
+    let side = side.with_min_x(side.left() + 7.0);
+    p.rect(side, 3, c.card, Stroke::new(1.0, c.card_border), StrokeKind::Inside);
+    let line = |y: f32, width: f32, color, height: f32| {
+        let min = side.min + vec2(7.0, y);
+        p.rect_filled(Rect::from_min_size(min, vec2((side.width() - 14.0) * width, height)), 2, color);
+    };
+    line(8.0, 0.8, c.text, 4.0);
+    line(17.0, 0.55, c.muted, 4.0);
+    line(29.0, 1.0, c.primary, 12.0);
+    let pos = pos2(rect.left() + 10.0, rect.bottom() - 15.0);
+    p.text(pos, Align2::LEFT_CENTER, theme.name(l), FontId::proportional(12.5), now.text);
+    if selected {
+        let at = pos2(rect.right() - 18.0, pos.y);
+        let check = vec![at + vec2(-5.0, 0.0), at + vec2(-1.5, 3.5), at + vec2(5.0, -4.0)];
+        p.line(check, Stroke::new(2.0, now.checked_border));
+    }
+    r
 }
 
 fn updates(ui: &mut Ui, l: Lang, s: &mut Settings, engine: Option<&Engine>) {

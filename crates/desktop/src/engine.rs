@@ -5,10 +5,11 @@ use crate::discovery::Phone;
 use crate::hotkey::{self, Hotkey};
 use crate::session::{Link, Session};
 use crate::settings::Settings;
-use crate::tray::{self, Tray};
+use crate::tray::{self, Badge, Tray};
 use crate::update::Updates;
 use crate::vcam::Cameras;
 use eframe::egui::{Context, ViewportCommand};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 use wificam_core::convert::nv12_to_rgba_scaled;
@@ -20,7 +21,12 @@ pub enum Action {
     OpenSettings,
     Shutter,
     Mirror,
+    Record,
     Snapshot,
+    /// Показать второй телефон вместо первого.
+    Switch,
+    /// Другая камера телефона: основная или фронтальная.
+    Camera,
     Connect(String),
     Quit,
 }
@@ -82,6 +88,10 @@ impl Window {
         }
     }
 
+    fn visible(&self) -> bool {
+        self.state.lock().unwrap().ctx.is_some()
+    }
+
     pub fn quitting(&self) -> bool {
         self.state.lock().unwrap().quit
     }
@@ -114,6 +124,8 @@ pub struct Engine {
     pub hotkey: Hotkey,
     pub updates: Updates,
     tray: Mutex<Option<Tray>>,
+    /// Запись шла при прошлой проверке.
+    was_recording: AtomicBool,
     /// Содержимое буфера обмена в Linux живёт, пока жив этот объект.
     clipboard: Arc<Mutex<Option<arboard::Clipboard>>>,
     snapshot: Arc<Mutex<Option<(Snapshot, Instant)>>>,
@@ -141,14 +153,15 @@ impl Engine {
             updates.check(wake.clone());
         }
         let session = Session::new(settings, lang, manual, EventSink { tx, wake }, rx);
-        let frames = session.pipeline.frames.clone();
+        let frames = session.pipeline.frames();
         let engine = Arc::new(Self {
-            cameras: Cameras::start(frames.clone(), session.pipeline.audio.buffer.clone(), size),
+            cameras: Cameras::start(frames.clone(), session.pipeline.audio.buffer(), size),
             session: Arc::new(Mutex::new(session)),
             window: window.clone(),
             hotkey: Hotkey::default(),
             updates,
             tray: Mutex::default(),
+            was_recording: AtomicBool::new(false),
             clipboard: Arc::default(),
             snapshot: Arc::default(),
         });
@@ -187,7 +200,7 @@ impl Engine {
     }
 
     fn tick(self: &Arc<Self>) {
-        let (state, shortcut) = {
+        let (state, shortcut, recorded) = {
             let mut s = self.session.lock().unwrap();
             s.tick();
             self.cameras.output.set_size(s.settings.resolution.size());
@@ -196,13 +209,21 @@ impl Engine {
             if self.hotkey.take_declined() {
                 s.update_settings(|s| s.global_shortcut = false);
             }
-            (tray_state(&s), s.settings.global_shortcut)
+            // чем закончилась запись, в открытом окне видно под превью
+            let recording = s.pipeline.recorder.recording();
+            let ended = self.was_recording.swap(recording, Ordering::Relaxed) && !recording;
+            let recorded =
+                if ended && !self.window.visible() { crate::app::recording_note(&s) } else { None };
+            (tray_state(&s), s.settings.global_shortcut, recorded)
         };
         if shortcut && self.hotkey.state() == hotkey::State::Off {
             self.hotkey.enable(self.actions());
         }
         if let Some(t) = &mut *self.tray.lock().unwrap() {
             t.update(state);
+            if let Some(text) = recorded {
+                t.notify(&text);
+            }
         }
     }
 
@@ -220,6 +241,9 @@ impl Engine {
                 let p = self.session.lock().unwrap().pipeline.clone();
                 p.set_mirror(!p.mirror());
             }
+            Action::Record => self.session.lock().unwrap().toggle_recording(),
+            Action::Switch => self.session.lock().unwrap().switch_phone(),
+            Action::Camera => self.session.lock().unwrap().flip_camera(),
             Action::Snapshot => self.copy_snapshot(),
             Action::Connect(address) => {
                 self.session.lock().unwrap().connect_to_address(&address);
@@ -231,7 +255,7 @@ impl Engine {
 
     /// Копирует текущий кадр в буфер обмена — таким, каким его видят в превью.
     fn copy_snapshot(&self) {
-        let frames = self.session.lock().unwrap().pipeline.frames.clone();
+        let frames = self.session.lock().unwrap().pipeline.frames();
         let frame = frames.with_latest(|f| f.map(|(d, w, h)| (d.to_vec(), w, h)));
         let (clipboard, note, window) = (self.clipboard.clone(), self.snapshot.clone(), self.window.clone());
         std::thread::spawn(move || {
@@ -292,14 +316,39 @@ fn copy_image(
 
 fn tray_state(s: &Session) -> tray::State {
     let l = s.lang;
-    let status = match (s.link, s.streaming) {
-        _ if s.pipeline.shutter() => l.pick("Шторка закрыта", "Shutter closed"),
-        (Link::Connected, true) => l.pick("Идёт трансляция", "Streaming"),
-        (Link::Connected, false) => l.pick("Подключено", "Connected"),
-        _ if s.want_connected => l.pick("Ожидание телефона", "Waiting for the phone"),
-        _ => l.pick("Не подключено", "Not connected"),
+    let recording = s.pipeline.recorder.recording();
+    let (shutter, paused) = (s.pipeline.shutter(), s.paused());
+    let badge = match (recording, shutter, paused) {
+        (true, ..) => Badge::Recording,
+        (_, true, _) => Badge::Shutter,
+        (.., true) => Badge::Paused,
+        _ => Badge::None,
     };
-    tray::State { lang: l, shutter: s.pipeline.shutter(), mirror: s.pipeline.mirror(), status }
+    let special = [
+        (recording, l.pick("идёт запись", "recording")),
+        (shutter, l.pick("шторка закрыта", "shutter closed")),
+        (paused, l.pick("пауза", "paused")),
+    ];
+    let status = match (s.link, s.streaming) {
+        _ if badge != Badge::None => {
+            special.iter().filter(|(on, _)| *on).map(|(_, text)| *text).collect::<Vec<_>>().join(", ")
+        }
+        (Link::Connected, true) => l.pick("Идёт трансляция", "Streaming").into(),
+        (Link::Connected, false) => l.pick("Подключено", "Connected").into(),
+        _ if s.want_connected => l.pick("Ожидание телефона", "Waiting for the phone").into(),
+        _ => l.pick("Не подключено", "Not connected").into(),
+    };
+    tray::State {
+        lang: l,
+        shutter,
+        mirror: s.pipeline.mirror(),
+        recording,
+        can_record: s.streaming,
+        second: s.other().and_then(|o| o.target.as_ref()).map(|(_, name)| name.clone()),
+        can_switch: s.can_switch(),
+        badge,
+        status,
+    }
 }
 
 /// Поток, живущий, пока жив объект.
@@ -321,6 +370,26 @@ fn spawn<T: Send + Sync + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_shows_the_most_important_state() {
+        let (tx, rx) = mpsc::channel();
+        let sink = EventSink { tx, wake: Arc::new(|| {}) };
+        let mut s = Session::new(Settings::default(), wificam_core::lang::Lang::En, None, sink, rx);
+        s.persist = false;
+        let state = |s: &Session| {
+            let t = tray_state(s);
+            (t.badge, t.status)
+        };
+        assert_eq!(state(&s), (Badge::None, "Not connected".into()));
+        s.pipeline.set_shutter(true);
+        assert_eq!(state(&s), (Badge::Shutter, "shutter closed".into()));
+        // видео нет, поэтому файл не создаётся
+        s.pipeline.recorder.start(std::env::temp_dir());
+        assert_eq!(state(&s), (Badge::Recording, "recording, shutter closed".into()));
+        s.pipeline.recorder.finish();
+        assert_eq!(state(&s).0, Badge::Shutter);
+    }
 
     #[test]
     fn window_requests() {

@@ -251,8 +251,8 @@ Android (Kotlin, Camera2 + MediaCodec)                    Windows 11
 ### 10.1. Сопряжение
 
 HELLO: `pairing` (1 — ПК умеет сопряжение), `pcId`, `pcName`. Телефон отвечает сообщениями `0x04 AUTH` (JSON с полем
-`step`, двоичные данные — hex) и до конца проверки не шлёт STATUS и видео. Команды CONTROL, пришедшие раньше,
-выполняются после неё.
+`step`, двоичные данные — hex) и до конца проверки не шлёт STATUS и видео. ПК придерживает CONTROL до `done` или, если телефон без сопряжения, до
+первого сообщения от него, кроме AUTH и ERROR.
 
 | step | направление | поля |
 |------|-------------|------|
@@ -272,7 +272,23 @@ HELLO: `pairing` (1 — ПК умеет сопряжение), `pcId`, `pcName`.
 - На один код — 3 попытки, после них 30 с новых кодов нет. Код и ответ пользователя ждут 2 минуты.
 - `pairing` = 0: телефон показывает кнопки «Разрешить» и «Отказать»; разрешение хранится по IP до остановки сервера.
 - Ключи: на телефоне — `pairing.json` во внутренней памяти приложения, на ПК — рядом с `settings.json`.
-- Видео, звук и команды не шифруются и не подписываются.
+- После `done` шифруются все сообщения в обе стороны, как в 1.6 (ниже). Ключи — HMAC-SHA-256 от тех же строк, что и
+  `mac`, с ролями `pc-to-phone` и `phone-to-pc`; незашифрованное сообщение разрывает соединение.
+
+Шифрование сообщения: AES-256-GCM, nonce — 4 нулевых байта и номер сообщения в своём направлении (u64 BE, с 0), AAD —
+байт типа. Заголовок `[type][len]` открыт, содержимое — `шифротекст ‖ tag[16]`.
+
+Пароль версий 1.6–1.7 (`crates/core/src/secure.rs`):
+
+- `0x04 AUTH_INIT` (ПК → телефон, вместо HELLO): `v`, `kdf`, `iter`, `salt`, `nonce`; `0x05 AUTH_CHALLENGE` (телефон →
+  ПК): `nonce`, `proof`; `0x06 AUTH_FINISH` (ПК → телефон): `proof`. Двоичные данные — base64. Дальше всё шифруется,
+  первым идёт HELLO. `0x04` от ПК до HELLO — это AUTH_INIT, после HELLO — AUTH.
+- `master` = PBKDF2-HMAC-SHA-256(пароль, `salt`, `iter`); `proof` = HMAC(`master`, `"server"` или `"client"` ‖ `salt` ‖
+  `nonce` ПК ‖ `nonce` телефона); ключи — HMAC(`master`, `"client-to-server"` / `"server-to-client"`).
+- ПК начинает с HELLO; на `0x7F ERROR` со словом «пароль» спрашивает его и хранит в `pairing.json` отдельно для каждого
+  телефона. Для такого телефона соединение без шифрования само не устанавливается. `StreamPassword` из
+  `settings.json` версии 1.7 пробуется первым.
+- Телефон сам придумывает пароль (10 знаков) и показывает его, когда у ПК другой. «Забыть компьютеры» меняет и его.
 
 ### 10.2. Управление съёмкой
 
@@ -281,3 +297,17 @@ HELLO: `pairing` (1 — ПК умеет сопряжение), `pcId`, `pcName`.
   `{"cmd":"set_stabilization","enabled":true}`.
 - STATUS: `whiteBalance`, `whiteBalances` (что умеет камера), `exposureLock`, `focusLock`, `stabilization`; нет поля —
   камера этого не умеет.
+- STATUS: `appLevel` — чему научено приложение телефона (`APP_LEVEL` в `proto.rs`, увеличивается вместе с протоколом).
+  Меньше, чем у ПК, или нет поля — ПК предлагает обновить телефон, больше — ПК. Версия программы для этого не годится:
+  она может не измениться.
+- Настройки съёмки хранит ПК (`Looks` в `settings.json`, ключ — «телефон|камера») и передаёт после первого STATUS с
+  `streaming`. Второй телефон — независимое соединение; ему ПК шлёт `set_audio` с `enabled: false`.
+- CONTROL: `{"cmd":"set_manual_exposure","enabled":true,"iso":400,"shutter":20000}` (выдержка в мкс),
+  `{"cmd":"set_manual_focus","enabled":true,"distance":2.5}` (диоптрии, 0 — бесконечность). Без `iso`, `shutter` и
+  `distance` остаются прежние значения, а при включении — те, что подобрала автоматика. `focus_at`, `reset_focus` и
+  `set_focus_lock` выключают ручной фокус.
+- CONTROL с полем `mode`: `set_flicker` (`auto|50hz|60hz|off`), `set_noise_reduction` и `set_sharpness`
+  (`off|fast|high`), `set_effect` (`off|mono|sepia|negative|aqua`).
+- STATUS: `manualExposure` (`enabled`, `iso`, `isoMin`, `isoMax`, `shutter`, `shutterMin`, `shutterMax`; наибольшая
+  выдержка — не длиннее кадра), `manualFocus` (`enabled`, `distance`, `max`); `flicker`, `noiseReduction`, `sharpness`,
+  `effect` — `{"value":…,"available":[…]}`.

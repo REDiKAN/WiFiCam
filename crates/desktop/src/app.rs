@@ -3,10 +3,13 @@
 use crate::client::Pairing;
 use crate::discovery::Phone;
 use crate::engine::{Action, Engine, Snapshot};
+use crate::looks;
+use crate::pipeline::FrameStore;
 use crate::recorder;
-use crate::session::{CodecSupport, Link, Session};
-use crate::settings::{Resolution, FPS};
+use crate::session::{CodecSupport, Link, Outdated, Session};
+use crate::settings::{BlurMode, Resolution, Theme, FPS};
 use crate::settings_ui::{saver_notice, sound_card, Page};
+use crate::theme::{self, colors, ON_VIDEO};
 use crate::tools::Tools;
 use crate::update;
 use crate::usb;
@@ -18,38 +21,9 @@ use wificam_core::convert::nv12_to_rgba_scaled;
 use wificam_core::geometry::fit_rect;
 use wificam_core::lang::Lang;
 use wificam_core::pairing::CODE_LEN;
-use wificam_core::proto::{CameraSide, Codec, WhiteBalance, BITRATE_RANGE};
-
-const fn rgb(c: u32) -> Color32 {
-    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
-}
-
-const WINDOW: Color32 = rgb(0x0E1117);
-const PREVIEW: Color32 = rgb(0x04060A);
-const CARD: Color32 = rgb(0x161B24);
-const CARD_BORDER: Color32 = rgb(0x242C3A);
-const TEXT: Color32 = rgb(0xE8ECF2);
-const SECONDARY: Color32 = rgb(0xB9C3D3);
-const MUTED: Color32 = rgb(0x8B95A7);
-const LIST: Color32 = rgb(0x0E131B);
-const LIST_BORDER: Color32 = rgb(0x2A3242);
-const LIST_HOVER: Color32 = rgb(0x1C2330);
-const LIST_SELECTED: Color32 = rgb(0x26406B);
-const CONTROL: Color32 = rgb(0x1E2430);
-const CONTROL_BORDER: Color32 = rgb(0x2E3646);
-const CONTROL_HOVER: Color32 = rgb(0x262E3D);
-const CHECKED: Color32 = rgb(0x2B4F8F);
-const CHECKED_BORDER: Color32 = rgb(0x4C8DFF);
-const PRIMARY: Color32 = rgb(0x3B7BFF);
-const PRIMARY_HOVER: Color32 = rgb(0x528BFF);
-const PRIMARY_PRESSED: Color32 = rgb(0x2F66DB);
-const WARNING: Color32 = rgb(0x2A2113);
-const WARNING_BORDER: Color32 = rgb(0x6B5220);
-const WARNING_TEXT: Color32 = rgb(0xF2D08A);
-pub const ERROR_TEXT: Color32 = rgb(0xFF8A8A);
-const GRAY: Color32 = rgb(0x8A94A6);
-const YELLOW: Color32 = rgb(0xF0B43C);
-const GREEN: Color32 = rgb(0x3FD18A);
+use wificam_core::proto::{
+    CameraSide, Choice, Codec, Effect, Flicker, Processing, WhiteBalance, BITRATE_RANGE,
+};
 
 const PANEL_WIDTH: f32 = 600.0;
 /// Один столбец справа в высоком окне.
@@ -71,13 +45,20 @@ pub struct App {
     /// Нет в тестах интерфейса.
     engine: Option<Arc<Engine>>,
     preview: Preview,
+    /// Картинка второго телефона в углу превью.
+    second: Preview,
+    /// Открытое окно своих пресетов.
+    presets: Option<PresetEditor>,
+    /// Просьбу обновить приложение отложили до следующего запуска.
+    update_later: bool,
     tools: Tools,
     /// Поле ввода адреса открыто.
     address: Option<Address>,
     /// Открытая страница настроек.
     settings: Option<Page>,
-    /// Введённая часть кода с телефона.
+    /// Введённая часть кода или пароля с телефона.
     code: String,
+    theme: Theme,
     /// Нажата кнопка снимка: он делается, когда сессия уже не заблокирована.
     snapshot: bool,
     /// Высота карточек под превью и добавка к коротким столбцам — из прошлого кадра.
@@ -89,7 +70,8 @@ pub struct App {
 enum Card {
     Phone,
     Camera,
-    Rotation,
+    Background,
+    Presets,
     Zoom,
     Focus,
     Video,
@@ -100,6 +82,15 @@ enum Card {
 fn is_tall(window: Vec2) -> bool {
     let video = window.x - SIDE_WIDTH - 3.0 * MARGIN as f32;
     window.y >= 960.0 && video >= 620.0 && window.y >= video * 9.0 / 16.0 * 0.85 + 380.0
+}
+
+#[derive(Default)]
+struct PresetEditor {
+    name: String,
+    /// Поле уже получило фокус.
+    focused: bool,
+    /// Удаление ждёт второго нажатия.
+    confirm: Option<usize>,
 }
 
 #[derive(Default)]
@@ -124,16 +115,24 @@ impl App {
     }
 
     fn new(ctx: &Context, session: Arc<Mutex<Session>>, engine: Option<Arc<Engine>>) -> Self {
+        let (lang, theme) = {
+            let s = session.lock().unwrap();
+            (s.lang, s.settings.theme)
+        };
+        theme::select(ctx, theme);
         apply_theme(ctx);
-        let lang = session.lock().unwrap().lang;
         Self {
             tools: Tools::new(lang),
             session,
             engine,
             preview: Preview::default(),
+            second: Preview::default(),
+            presets: None,
+            update_later: false,
             address: None,
             settings: None,
             code: String::new(),
+            theme,
             snapshot: false,
             below: 330.0,
             stretch: [0.0; 2],
@@ -152,6 +151,12 @@ impl eframe::App for App {
             self.settings = Some(Page::new());
         }
         self.tools.set_lang(s.lang);
+        if self.theme != s.settings.theme {
+            self.theme = s.settings.theme;
+            theme::select(ui.ctx(), self.theme);
+            apply_theme(ui.ctx());
+            ui.ctx().request_repaint();
+        }
         let window = ui.available_size();
         // страница настроек рассчитана на широкую панель
         let tall = is_tall(window) && self.settings.is_none();
@@ -160,7 +165,9 @@ impl eframe::App for App {
             .exact_size(panel + 2.0 * MARGIN as f32)
             .resizable(false)
             .show_separator_line(false)
-            .frame(Frame::new().fill(WINDOW).inner_margin(Margin { left: 0, ..Margin::same(MARGIN) }))
+            .frame(
+                Frame::new().fill(colors().window).inner_margin(Margin { left: 0, ..Margin::same(MARGIN) }),
+            )
             .show(ui, |ui| {
                 let id = if self.settings.is_some() { "settings" } else { "main" };
                 ScrollArea::vertical().id_salt(id).auto_shrink(false).show(ui, |ui| {
@@ -173,23 +180,33 @@ impl eframe::App for App {
                     }
                 });
             });
-        CentralPanel::default().frame(Frame::new().fill(WINDOW).inner_margin(MARGIN)).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = CARD_GAP;
-            let below = BAR_HEIGHT + CARD_GAP + if tall { self.below + CARD_GAP } else { 0.0 };
-            let size = vec2(ui.available_width(), (ui.available_height() - below).max(200.0));
-            ui.allocate_ui(size, |ui| self.preview.show(ui, &mut s));
-            self.bar(ui, &mut s, engine.as_deref());
-            if !tall {
-                return;
-            }
-            let cards = [&[Card::Video][..], &[Card::Focus, Card::Rotation]];
-            let below = ui.scope(|ui| self.columns(ui, &mut s, cards)).response.rect.height();
-            if (below - self.below).abs() > 0.5 {
-                self.below = below;
-                ui.ctx().request_repaint();
-            }
-        });
-        self.pairing_window(ui.ctx(), &mut s);
+        CentralPanel::default().frame(Frame::new().fill(colors().window).inner_margin(MARGIN)).show(
+            ui,
+            |ui| {
+                ui.spacing_mut().item_spacing.y = CARD_GAP;
+                let below = BAR_HEIGHT + CARD_GAP + if tall { self.below + CARD_GAP } else { 0.0 };
+                let size = vec2(ui.available_width(), (ui.available_height() - below).max(200.0));
+                let area = ui.allocate_ui(size, |ui| self.preview.show(ui, &mut s)).response.rect;
+                self.second.show_second(ui, &mut s, area);
+                self.bar(ui, &mut s, engine.as_deref());
+                if !tall {
+                    return;
+                }
+                let cards = [&[Card::Video, Card::Presets][..], &[Card::Focus]];
+                let below = ui.scope(|ui| self.columns(ui, &mut s, cards)).response.rect.height();
+                if (below - self.below).abs() > 0.5 {
+                    self.below = below;
+                    ui.ctx().request_repaint();
+                }
+            },
+        );
+        if s.pairing.is_none() {
+            // код может просить и второй телефон
+            s.with_other(|s| self.pairing_window(ui.ctx(), s)).unwrap_or_else(|| self.code.clear());
+        } else {
+            self.pairing_window(ui.ctx(), &mut s);
+        }
+        self.presets_window(ui.ctx(), &mut s);
         if let Some(e) = engine.filter(|_| std::mem::take(&mut self.snapshot)) {
             drop(s);
             e.act(Action::Snapshot);
@@ -201,8 +218,11 @@ impl eframe::App for App {
 }
 
 fn apply_theme(ctx: &Context) {
-    ctx.set_theme(Theme::Dark);
-    ctx.global_style_mut(|style| {
+    let c = colors();
+    ctx.set_theme(if c.dark { eframe::egui::Theme::Dark } else { eframe::egui::Theme::Light });
+    // в оба стиля egui: какой из них действует, решает не только set_theme
+    ctx.all_styles_mut(|style| {
+        style.visuals = if c.dark { Visuals::dark() } else { Visuals::light() };
         for (kind, size) in [
             (TextStyle::Heading, 24.0),
             (TextStyle::Body, 13.0),
@@ -215,63 +235,76 @@ fn apply_theme(ctx: &Context) {
         style.spacing.item_spacing = vec2(8.0, 8.0);
         let v = &mut style.visuals;
         v.override_text_color = None;
-        v.panel_fill = WINDOW;
-        v.selection.bg_fill = CHECKED;
-        v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+        v.panel_fill = c.window;
+        v.window_fill = c.card;
+        v.window_stroke = Stroke::new(1.0, c.card_border);
+        v.extreme_bg_color = c.list;
+        v.text_edit_bg_color = Some(c.list);
+        v.hyperlink_color = c.link;
+        v.weak_text_color = Some(c.muted);
+        v.selection.bg_fill = colors().checked;
+        v.selection.stroke = Stroke::new(1.0, c.on_primary);
         v.disabled_alpha = 0.45;
         v.slider_trailing_fill = true;
         for (w, fill) in [
-            (&mut v.widgets.inactive, CONTROL),
-            (&mut v.widgets.hovered, CONTROL_HOVER),
-            (&mut v.widgets.active, CONTROL_HOVER),
+            (&mut v.widgets.inactive, colors().control),
+            (&mut v.widgets.hovered, colors().control_hover),
+            (&mut v.widgets.active, colors().control_hover),
         ] {
             w.weak_bg_fill = fill;
             w.bg_fill = fill;
-            w.bg_stroke = Stroke::new(1.0, CONTROL_BORDER);
-            w.fg_stroke = Stroke::new(1.0, TEXT);
+            w.bg_stroke = Stroke::new(1.0, colors().control_border);
+            w.fg_stroke = Stroke::new(1.0, colors().text);
             w.corner_radius = CornerRadius::same(8);
             w.expansion = 0.0;
         }
-        v.widgets.noninteractive.fg_stroke.color = TEXT;
+        v.widgets.noninteractive.fg_stroke.color = colors().text;
     });
 }
 
 // ---------------------------------------------------------------- элементы
 
 pub fn card(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
-    Frame::new().fill(CARD).stroke(Stroke::new(1.0, CARD_BORDER)).corner_radius(10).inner_margin(13).show(
-        ui,
-        |ui| {
+    Frame::new()
+        .fill(colors().card)
+        .stroke(Stroke::new(1.0, colors().card_border))
+        .corner_radius(10)
+        .inner_margin(13)
+        .show(ui, |ui| {
             ui.set_width(ui.available_width());
             // Ui::columns растягивает строки по ширине
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                ui.label(RichText::new(title).size(11.0).strong().color(MUTED));
+                ui.label(RichText::new(title).size(11.0).strong().color(colors().muted));
                 content(ui);
             });
-        },
-    );
+        });
 }
 
 pub fn caption(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(12.0).color(SECONDARY));
+    ui.label(RichText::new(text).size(12.0).color(colors().secondary));
 }
 
 pub fn hint(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).small().color(MUTED));
+    ui.label(RichText::new(text).small().color(colors().muted));
 }
 
 /// Ряд кнопок-переключателей одинаковой ширины; возвращает нажатую.
 /// Кнопка: (подпись, включена, доступна, подсказка).
 pub fn toggles<const N: usize>(ui: &mut Ui, buttons: [(&str, bool, bool, &str); N]) -> Option<usize> {
-    let gap = if N > 2 { 6.0 } else { 8.0 };
-    let width = (ui.available_width() - gap * (N as f32 - 1.0)) / N as f32;
+    toggle_row(ui, &buttons, N)
+}
+
+/// Ряд, рассчитанный на `columns` кнопок; их может быть и меньше.
+fn toggle_row(ui: &mut Ui, buttons: &[(&str, bool, bool, &str)], columns: usize) -> Option<usize> {
+    let gap = if columns > 2 { 6.0 } else { 8.0 };
+    let width = (ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32;
     let mut clicked = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
         // иначе пять кнопок в ряду не поместятся в карточку
         ui.spacing_mut().button_padding.x = 3.0;
-        for (i, (text, on, enabled, tip)) in buttons.into_iter().enumerate() {
-            let border = if on { CHECKED_BORDER } else { CONTROL_BORDER };
+        for (i, (text, on, enabled, tip)) in buttons.iter().copied().enumerate() {
+            let border = if on { colors().checked_border } else { colors().control_border };
             let button =
                 Button::new(text).selected(on).stroke(Stroke::new(1.0, border)).min_size(vec2(width, 34.0));
             let mut r = ui.add_enabled(enabled, button);
@@ -288,25 +321,27 @@ pub fn toggles<const N: usize>(ui: &mut Ui, buttons: [(&str, bool, bool, &str); 
 
 pub fn warning(ui: &mut Ui, content: impl FnOnce(&mut Ui, Color32)) {
     Frame::new()
-        .fill(WARNING)
-        .stroke(Stroke::new(1.0, WARNING_BORDER))
+        .fill(colors().warning)
+        .stroke(Stroke::new(1.0, colors().warning_border))
         .corner_radius(10)
         .inner_margin(13)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            content(ui, WARNING_TEXT);
+            content(ui, colors().warning_text);
         });
 }
 
 pub fn primary(ui: &mut Ui, text: &str, enabled: bool, height: f32) -> bool {
     ui.scope(|ui| {
         let w = &mut ui.visuals_mut().widgets;
-        for (w, fill) in
-            [(&mut w.inactive, PRIMARY), (&mut w.hovered, PRIMARY_HOVER), (&mut w.active, PRIMARY_PRESSED)]
-        {
+        for (w, fill) in [
+            (&mut w.inactive, colors().primary),
+            (&mut w.hovered, colors().primary_hover),
+            (&mut w.active, colors().primary_pressed),
+        ] {
             w.weak_bg_fill = fill;
             w.bg_stroke = Stroke::NONE;
-            w.fg_stroke.color = Color32::WHITE;
+            w.fg_stroke.color = colors().on_primary;
         }
         let size = vec2(ui.available_width(), height);
         let button = Button::new(RichText::new(text).strong());
@@ -328,7 +363,7 @@ pub fn slider(
     let mut v = value;
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let color = if enabled { TEXT } else { MUTED };
+            let color = if enabled { colors().text } else { colors().muted };
             ui.add(Label::new(RichText::new(text).size(12.0).color(color)));
             ui.spacing_mut().slider_width = ui.available_width();
             let w = Slider::new(&mut v, range.0..=range.1).show_value(false);
@@ -358,7 +393,8 @@ impl App {
         let title = match which {
             Card::Phone => l.pick("ТЕЛЕФОН", "PHONE"),
             Card::Camera => l.pick("КАМЕРА И ЗЕРКАЛО", "CAMERA AND MIRROR"),
-            Card::Rotation => l.pick("ПОВОРОТ И ОРИЕНТАЦИЯ", "ROTATION"),
+            Card::Presets => l.pick("ПРЕСЕТЫ", "PRESETS"),
+            Card::Background => l.pick("ФОН", "BACKGROUND"),
             Card::Zoom => l.pick("ЗУМ И ОБЪЕКТИВ", "ZOOM AND LENS"),
             Card::Focus => l.pick("ФОКУС И ЭКСПОЗИЦИЯ", "FOCUS AND EXPOSURE"),
             Card::Video => l.pick("ВИДЕО", "VIDEO"),
@@ -368,9 +404,20 @@ impl App {
             match which {
                 Card::Phone => phone_card(ui, s, &mut self.address),
                 Card::Camera => camera_card(ui, s),
-                Card::Rotation => rotation_card(ui, s),
+                Card::Presets => presets_card(ui, s, &mut self.presets),
+                Card::Background => background_card(ui, s),
                 Card::Zoom => zoom_card(ui, s),
-                Card::Focus => focus_card(ui, s),
+                Card::Focus => {
+                    focus_card(ui, s);
+                    let tip = l.pick(
+                        "Поворот, выдержка, ручной фокус, резкость, эффекты, битрейт и кодек",
+                        "Rotation, shutter speed, manual focus, sharpness, effects, bitrate and codec",
+                    );
+                    let text = l.pick("Другие настройки камеры…", "More camera settings…");
+                    if toggles(ui, [(text, false, true, tip)]).is_some() {
+                        self.settings = Some(Page::camera());
+                    }
+                }
                 Card::Video => video_card(ui, s),
                 Card::Sound => sound_card(ui, s),
             }
@@ -403,10 +450,10 @@ impl App {
     fn controls(&mut self, ui: &mut Ui, s: &mut Session, tall: bool, problem: Option<Problem>) {
         let l = s.lang;
         ui.spacing_mut().item_spacing.y = 4.0;
-        ui.label(RichText::new("WiFiCam").heading().strong().color(TEXT));
+        ui.label(RichText::new("WiFiCam").heading().strong().color(colors().text));
         ui.label(
             RichText::new(l.pick("Телефон как веб-камера для Discord", "Your phone as a webcam for Discord"))
-                .color(MUTED),
+                .color(colors().muted),
         );
         ui.add_space(6.0);
         if let Some(text) = saver_notice(s) {
@@ -414,6 +461,7 @@ impl App {
                 ui.label(RichText::new(text).size(12.0).color(color));
             });
         }
+        self.outdated_notice(ui, s);
         let updates = self.engine.as_ref().map(|e| e.updates.state());
         if let Some(update::State::Available { version, url }) = updates {
             warning(ui, |ui, _| {
@@ -422,12 +470,12 @@ impl App {
         }
         if tall {
             ui.spacing_mut().item_spacing.y = CARD_GAP;
-            for c in [Card::Phone, Card::Camera, Card::Zoom, Card::Sound] {
+            for c in [Card::Phone, Card::Camera, Card::Background, Card::Zoom, Card::Sound] {
                 self.card(ui, s, c, 0.0);
             }
         } else {
-            let left = [Card::Phone, Card::Camera, Card::Rotation, Card::Zoom];
-            self.columns(ui, s, [&left, &[Card::Video, Card::Focus, Card::Sound]]);
+            let left = [Card::Phone, Card::Camera, Card::Background, Card::Zoom];
+            self.columns(ui, s, [&left, &[Card::Video, Card::Focus, Card::Presets, Card::Sound]]);
             ui.add_space(CARD_GAP - ui.spacing().item_spacing.y);
         }
         self.tools.show(ui, problem);
@@ -450,6 +498,9 @@ impl App {
             self.code.clear();
             return;
         };
+        if let Pairing::Password { wrong } = step {
+            return self.password_window(ctx, s, wrong);
+        }
         let (mut submit, mut cancel) = (false, false);
         let modal = Modal::new(Id::unique("pairing")).show(ctx, |ui| {
             ui.set_width(340.0);
@@ -482,7 +533,7 @@ impl App {
                 if step == (Pairing::Code { wrong: true }) {
                     let text =
                         l.pick("Код не подошёл, попробуйте ещё раз.", "That code did not work, try again.");
-                    ui.label(RichText::new(text).size(12.0).color(ERROR_TEXT));
+                    ui.label(RichText::new(text).size(12.0).color(colors().error));
                 }
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 if ready && !field.has_focus() && !enter {
@@ -497,6 +548,154 @@ impl App {
             s.enter_code(&std::mem::take(&mut self.code));
         } else if cancel || modal.should_close() {
             s.toggle_connection();
+        }
+    }
+
+    /// Пароль, заданный на телефоне с версией 1.6–1.7.
+    fn password_window(&mut self, ctx: &Context, s: &mut Session, wrong: bool) {
+        let l = s.lang;
+        let (mut submit, mut cancel) = (false, false);
+        let modal = Modal::new(Id::unique("password")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.label(RichText::new(l.pick("Пароль телефона", "Phone password")).size(16.0));
+            caption(
+                ui,
+                l.pick(
+                    "Введите пароль, заданный в WiFiCam на телефоне. Видео и звук будут зашифрованы.",
+                    "Enter the password set in WiFiCam on the phone. Video and sound will be encrypted.",
+                ),
+            );
+            let field = ui.add(TextEdit::singleline(&mut self.code).desired_width(f32::INFINITY));
+            field.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Password"));
+            if wrong {
+                let text = l.pick("Пароль не подошёл.", "That password did not work.");
+                ui.label(RichText::new(text).size(12.0).color(colors().error));
+            }
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if !field.has_focus() && !enter {
+                field.request_focus();
+            }
+            let ready = !self.code.trim().is_empty();
+            submit = primary(ui, l.pick("Подключить", "Connect"), ready, 34.0) || enter && ready;
+            cancel = ui.button(l.pick("Отмена", "Cancel")).clicked();
+        });
+        if submit {
+            s.enter_password(&std::mem::take(&mut self.code));
+        } else if cancel || modal.should_close() {
+            s.toggle_connection();
+        }
+    }
+
+    fn presets_window(&mut self, ctx: &Context, s: &mut Session) {
+        let l = s.lang;
+        let Some(editor) = &mut self.presets else { return };
+        let mut close = false;
+        let modal = Modal::new(Id::unique("presets")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new(l.pick("Свои пресеты", "My presets")).size(16.0));
+            caption(
+                ui,
+                l.pick(
+                    "Пресет запоминает зум, фокус, экспозицию, баланс белого и обработку картинки.",
+                    "A preset keeps the zoom, focus, exposure, white balance and picture settings.",
+                ),
+            );
+            let field = TextEdit::singleline(&mut editor.name)
+                .hint_text(l.pick("Название", "Name"))
+                .char_limit(looks::NAME_LEN)
+                .desired_width(f32::INFINITY);
+            let field = ui.add(field);
+            field.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Preset name"));
+            if !std::mem::replace(&mut editor.focused, true) {
+                field.request_focus();
+            }
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let ready = s.streaming && !editor.name.trim().is_empty();
+            let exists = s.settings.presets.iter().any(|p| p.name == editor.name.trim());
+            let text = match exists {
+                true => l.pick("Заменить нынешними настройками", "Replace with the current settings"),
+                false => l.pick("Сохранить нынешние настройки", "Save the current settings"),
+            };
+            if (primary(ui, text, ready, 34.0) || enter && ready) && s.save_preset(&editor.name) {
+                editor.name.clear();
+            }
+            if !s.streaming {
+                hint(ui, l.pick("Сначала подключите телефон.", "Connect the phone first."));
+            }
+            let mut list = s.settings.presets.clone();
+            let mut delete = None;
+            ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                for (i, p) in list.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        let sure = editor.confirm == Some(i);
+                        let text = match sure {
+                            true => l.pick("Точно удалить?", "Really delete?"),
+                            false => l.pick("Удалить", "Delete"),
+                        };
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button(text).clicked() {
+                                if sure {
+                                    delete = Some(i);
+                                } else {
+                                    editor.confirm = Some(i);
+                                }
+                            }
+                            let width = ui.available_width();
+                            let name = TextEdit::singleline(&mut p.name).char_limit(looks::NAME_LEN);
+                            ui.add(name.desired_width(width));
+                        });
+                    });
+                }
+            });
+            if let Some(i) = delete {
+                list.remove(i);
+                editor.confirm = None;
+            }
+            s.update_settings(|s| s.presets = list);
+            close = ui.button(l.pick("Готово", "Done")).clicked();
+        });
+        if close || modal.should_close() {
+            // пресет без имени на кнопке не виден
+            s.update_settings(|s| {
+                s.presets.iter_mut().filter(|p| p.name.trim().is_empty()).for_each(|p| p.name = "…".into())
+            });
+            self.presets = None;
+        }
+    }
+
+    /// Одна из программ старее другой.
+    fn outdated_notice(&mut self, ui: &mut Ui, s: &mut Session) {
+        let l = s.lang;
+        let name = |s: &Session| s.target.as_ref().map(|(_, name)| name.clone()).unwrap_or_default();
+        let first = s.outdated().map(|o| (o, name(s)));
+        let found = first.or_else(|| s.with_other(|s| s.outdated().map(|o| (o, name(s)))).flatten());
+        let Some((which, name)) = found.filter(|_| !self.update_later) else { return };
+        let (text, button) = match which {
+            Outdated::Phone => (
+                l.pick(
+                    format!("Приложение на телефоне «{name}» устарело: часть функций недоступна."),
+                    format!("The app on “{name}” is outdated: some features are unavailable."),
+                ),
+                l.pick("Обновить на телефоне", "Update the phone app"),
+            ),
+            Outdated::Pc => (
+                l.pick(
+                    format!("На телефоне «{name}» более новая версия WiFiCam, чем на компьютере."),
+                    format!("“{name}” runs a newer WiFiCam than this computer."),
+                ),
+                l.pick("Скачать новую версию", "Download the new version"),
+            ),
+        };
+        let mut clicked = false;
+        warning(ui, |ui, color| {
+            ui.label(RichText::new(text).size(12.0).color(color));
+            clicked = primary(ui, button, true, 32.0);
+            self.update_later = ui.button(l.pick("Позже", "Later")).clicked();
+        });
+        match which {
+            Outdated::Phone if clicked => self.tools.open_phone_install(),
+            Outdated::Pc if clicked => ui.ctx().open_url(OpenUrl::new_tab(crate::update::PROJECT)),
+            _ => {}
         }
     }
 
@@ -562,13 +761,13 @@ impl App {
                 None => {}
             }
             let text = recording_note(s).unwrap_or_else(|| statistics(s));
-            ui.add(Label::new(RichText::new(text).size(12.0).color(MUTED)).truncate());
+            ui.add(Label::new(RichText::new(text).size(12.0).color(colors().muted)).truncate());
         });
     }
 }
 
 /// Чем закончилась недавняя запись.
-fn recording_note(s: &Session) -> Option<String> {
+pub fn recording_note(s: &Session) -> Option<String> {
     let l = s.lang;
     let (at, text) = match s.pipeline.recorder.state() {
         recorder::State::Saved { file, at } => {
@@ -610,9 +809,12 @@ fn statistics(s: &Session) -> String {
 fn phone_card(ui: &mut Ui, s: &mut Session, address: &mut Option<Address>) {
     let l = s.lang;
     let phones = s.phones.clone();
-    Frame::new().fill(LIST).stroke(Stroke::new(1.0, LIST_BORDER)).corner_radius(8).inner_margin(4).show(
-        ui,
-        |ui| {
+    Frame::new()
+        .fill(colors().list)
+        .stroke(Stroke::new(1.0, colors().list_border))
+        .corner_radius(8)
+        .inner_margin(4)
+        .show(ui, |ui| {
             ScrollArea::vertical().max_height(68.0).min_scrolled_height(68.0).auto_shrink(false).show(
                 ui,
                 |ui| {
@@ -625,8 +827,7 @@ fn phone_card(ui: &mut Ui, s: &mut Session, address: &mut Option<Address>) {
                     }
                 },
             );
-        },
-    );
+        });
     hint(
         ui,
         &match phones.len() {
@@ -643,9 +844,115 @@ fn phone_card(ui: &mut Ui, s: &mut Session, address: &mut Option<Address>) {
         s.toggle_connection();
     }
     caption(ui, &describe(s).detail);
+    second_phone(ui, s);
     if !s.want_connected {
         address_row(ui, s, address);
         usb_row(ui, s);
+    }
+}
+
+/// Второй телефон: подключить, показать вместо первого, убрать.
+fn second_phone(ui: &mut Ui, s: &mut Session) {
+    let l = s.lang;
+    let taken = |s: &Session, id: &str| {
+        let is = |t: &Option<(String, String)>| t.as_ref().is_some_and(|t| t.0 == id);
+        is(&s.target) || s.other().is_some_and(|o| is(&o.target))
+    };
+    if s.other().is_none() {
+        if !s.want_connected {
+            return;
+        }
+        let free: Vec<Phone> = s.phones.iter().filter(|p| !taken(s, &p.id)).cloned().collect();
+        for p in free {
+            let text = format!("{} {}", l.pick("Добавить второй:", "Add as second:"), short(&p.name, 20));
+            let tip = l.pick(
+                "Подключить одновременно с первым и переключаться между ними",
+                "Connect it alongside the first one and switch between them",
+            );
+            if toggles(ui, [(&text, false, true, tip)]).is_some() {
+                s.add_second(&p);
+            }
+        }
+        return;
+    }
+    ui.separator();
+    let (name, wanted, status) = s
+        .with_other(|s| {
+            let name = s.target.as_ref().map(|(_, name)| name.clone()).unwrap_or_default();
+            (name, s.want_connected, describe(s))
+        })
+        .expect("second phone");
+    ui.label(RichText::new(format!("{}: {name}", l.pick("Второй телефон", "Second phone"))).size(12.5));
+    caption(ui, if status.detail.is_empty() { status.title } else { &status.detail });
+    let first = match wanted {
+        true => (
+            l.pick("Переключить", "Switch"),
+            false,
+            s.can_switch(),
+            l.pick("Показать в эфире этот телефон", "Put this phone on air"),
+        ),
+        false => (l.pick("Подключиться", "Connect"), false, true, ""),
+    };
+    match toggles(ui, [first, (l.pick("Убрать", "Remove"), false, true, "")]) {
+        Some(0) if wanted => s.switch_phone(),
+        Some(0) => {
+            s.with_other(|s| s.toggle_connection());
+        }
+        Some(_) => s.remove_second(),
+        None => {}
+    }
+}
+
+/// Длинное имя не растягивает кнопку.
+fn short(name: &str, max: usize) -> String {
+    match name.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", name[..i].trim_end()),
+        None => name.to_owned(),
+    }
+}
+
+/// Обрезает по ширине: у широких букв и девять штук не помещаются на кнопку.
+fn fit_text(ui: &Ui, text: &str, width: f32) -> String {
+    let font = TextStyle::Button.resolve(ui.style());
+    let fits =
+        |t: &str| ui.painter().layout_no_wrap(t.to_owned(), font.clone(), Color32::WHITE).size().x <= width;
+    let n = text.chars().count();
+    (0..=n).rev().map(|n| short(text, n)).find(|t| fits(t)).unwrap_or_default()
+}
+
+fn presets_card(ui: &mut Ui, s: &mut Session, editor: &mut Option<PresetEditor>) {
+    let l = s.lang;
+    let now = s.saved_look();
+    let mut chosen = None;
+    let ready = looks::built_in(l);
+    let buttons = ready
+        .each_ref()
+        .map(|(name, tip, look)| (*name, s.streaming && now.matches(look), s.streaming, *tip));
+    if let Some(i) = toggles(ui, buttons) {
+        chosen = Some(ready[i].2.clone());
+    }
+    // три кнопки, два промежутка и поля внутри кнопок
+    let width = (ui.available_width() - 12.0) / 3.0 - 8.0;
+    for row in s.settings.presets.chunks(3) {
+        let names: Vec<String> = row.iter().map(|p| fit_text(ui, &p.name, width)).collect();
+        let buttons: Vec<_> = row
+            .iter()
+            .zip(&names)
+            .map(|(p, n)| (n.as_str(), s.streaming && now.matches(&p.look), s.streaming, p.name.as_str()))
+            .collect();
+        if let Some(i) = toggle_row(ui, &buttons, 3) {
+            chosen = Some(row[i].look.clone());
+        }
+    }
+    if let Some(look) = chosen {
+        s.apply_look(&look);
+    }
+    let tip = l.pick(
+        "Сохранить нынешние зум, фокус, экспозицию и цвет одной кнопкой",
+        "Save the current zoom, focus, exposure and colour as one button",
+    );
+    if toggles(ui, [(l.pick("Свои пресеты…", "My presets…"), false, true, tip)]).is_some() {
+        *editor = Some(PresetEditor::default());
     }
 }
 
@@ -708,7 +1015,7 @@ fn address_row(ui: &mut Ui, s: &mut Session, address: &mut Option<Address>) {
         ui.label(
             RichText::new(l.pick("Это не похоже на адрес.", "This does not look like an address."))
                 .size(12.0)
-                .color(ERROR_TEXT),
+                .color(colors().error),
         );
     }
     if submit {
@@ -725,16 +1032,16 @@ fn phone_row(ui: &mut Ui, p: &Phone, selected: bool, enabled: bool) -> Response 
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), sense);
     r.widget_info(|| WidgetInfo::selected(Role::ListBoxOption, enabled, selected, &p.name));
     let fill = match (selected, enabled && r.hovered()) {
-        (true, _) => LIST_SELECTED,
-        (_, true) => LIST_HOVER,
+        (true, _) => colors().list_selected,
+        (_, true) => colors().list_hover,
         _ => Color32::TRANSPARENT,
     };
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     painter.rect_filled(rect, 6, fill);
     let pos = rect.left_top() + vec2(8.0, 6.0);
-    painter.text(pos, Align2::LEFT_TOP, &p.name, FontId::proportional(13.0), TEXT);
+    painter.text(pos, Align2::LEFT_TOP, &p.name, FontId::proportional(13.0), colors().text);
     let ip = p.addr.ip().to_string();
-    painter.text(pos + vec2(0.0, 17.0), Align2::LEFT_TOP, ip, FontId::proportional(11.0), MUTED);
+    painter.text(pos + vec2(0.0, 17.0), Align2::LEFT_TOP, ip, FontId::proportional(11.0), colors().muted);
     r
 }
 
@@ -769,7 +1076,24 @@ fn camera_card(ui: &mut Ui, s: &mut Session) {
     }
 }
 
-fn rotation_card(ui: &mut Ui, s: &mut Session) {
+fn background_card(ui: &mut Ui, s: &mut Session) {
+    let l = s.lang;
+    let all = [BlurMode::Off, BlurMode::Light, BlurMode::Strong];
+    let names = l.pick(["Как есть", "Размыть", "Сильно"], ["As is", "Blur", "Strong blur"]);
+    let tip = l.pick(
+        "Человек остаётся чётким, фон размывается на этом компьютере",
+        "You stay sharp, the background is blurred on this computer",
+    );
+    let now = s.settings.blur;
+    if let Some(i) = toggles(ui, std::array::from_fn::<_, 3, _>(|i| (names[i], now == all[i], true, tip))) {
+        s.update_settings(|s| s.blur = all[i]);
+    }
+    if now != BlurMode::Off {
+        hint(ui, l.pick("В записи фон не размыт.", "Recordings are not blurred."));
+    }
+}
+
+pub fn rotation_card(ui: &mut Ui, s: &mut Session) {
     let l = s.lang;
     let angle = s.pipeline.user_rotation();
     let angles = [0, 90, 180, 270];
@@ -811,8 +1135,12 @@ fn focus_card(ui: &mut Ui, s: &mut Session) {
     let name = l.pick("Экспозиция (EV)", "Exposure (EV)");
     caption(ui, name);
     let e = &s.exposure;
-    let can = s.can_expose();
-    let (range, step, text) = if can {
+    let supported = s.can_expose();
+    let manual = s.look.tuning.manual_exposure.is_some_and(|m| m.enabled);
+    let can = supported && !manual;
+    let (range, step, text) = if manual {
+        ((e.min, e.max.max(e.min + 0.1)), 0.1, l.pick("вручную", "manual").to_owned())
+    } else if can {
         ((e.min, e.max), e.step, format!("{:.1} EV", e.value))
     } else {
         ((-2.0, 2.0), 0.1, l.pick("не поддерживается", "not supported").to_owned())
@@ -844,16 +1172,6 @@ fn focus_card(ui: &mut Ui, s: &mut Session) {
         None => {}
     }
     white_balance_row(ui, s);
-    let on = s.look.stabilization;
-    let tip = l.pick(
-        "Сглаживает дрожание рук; картинка может стать чуть крупнее",
-        "Smooths shaky hands; the picture may get slightly cropped",
-    );
-    let button =
-        (l.pick("Стабилизация", "Stabilization"), on == Some(true), s.streaming && on.is_some(), tip);
-    if toggles(ui, [button]).is_some() {
-        s.toggle_stabilization();
-    }
     if primary(ui, l.pick("Сброс фокуса", "Reset focus"), s.link == Link::Connected, 32.0) {
         s.reset_focus();
     }
@@ -864,6 +1182,175 @@ fn focus_card(ui: &mut Ui, s: &mut Session) {
             "Click the preview to focus, double-click to reset",
         ),
     );
+}
+
+/// Обычные выдержки, как на фотоаппаратах: 1/N секунды.
+const SHUTTERS: [u32; 17] =
+    [8000, 4000, 2000, 1000, 500, 250, 200, 125, 120, 100, 60, 50, 40, 30, 25, 24, 15];
+const ISOS: [u32; 28] = [
+    25, 32, 40, 50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500,
+    3200, 4000, 5000, 6400, 8000, 10000, 12800,
+];
+
+/// Ползунок по готовым значениям: в середине шкалы они идут так же часто, как по краям.
+fn stops_slider(
+    ui: &mut Ui,
+    name: &str,
+    enabled: bool,
+    value: u32,
+    stops: impl Iterator<Item = u32>,
+    range: (u32, u32),
+    text: &str,
+) -> Option<u32> {
+    let stops: Vec<u32> = stops.filter(|v| (range.0..=range.1).contains(v)).collect();
+    let far = |v: u32| (v as f64 / value.max(1) as f64).ln().abs();
+    let at = (0..stops.len()).min_by(|a, b| far(stops[*a]).total_cmp(&far(stops[*b])))?;
+    let last = (stops.len() - 1).max(1) as f64;
+    let i = slider(ui, name, enabled && stops.len() > 1, at as f64, (0.0, last), 1.0, text)?;
+    stops.get(i as usize).copied()
+}
+
+fn distance_label(lang: Lang, dioptres: f64) -> String {
+    let m = 1.0 / dioptres;
+    if m > 10.0 {
+        "∞".into()
+    } else if m >= 1.0 {
+        format!("≈{m:.1} {}", lang.pick("м", "m"))
+    } else {
+        format!("≈{:.0} {}", m * 100.0, lang.pick("см", "cm"))
+    }
+}
+
+/// Ручные выдержка, ISO и фокус; ползунки видны, только когда режим включён.
+pub fn stabilization_row(ui: &mut Ui, s: &mut Session) {
+    let l = s.lang;
+    let on = s.look.stabilization;
+    let tip = l.pick(
+        "Сглаживает дрожание рук; картинка может стать чуть крупнее",
+        "Smooths shaky hands; the picture may get slightly cropped",
+    );
+    let button =
+        (l.pick("Стабилизация", "Stabilization"), on == Some(true), s.streaming && on.is_some(), tip);
+    if toggles(ui, [button]).is_some() {
+        s.toggle_stabilization();
+    }
+}
+
+pub fn manual_rows(ui: &mut Ui, s: &mut Session) {
+    let l = s.lang;
+    let (exposure, focus) = (s.look.tuning.manual_exposure, s.look.tuning.manual_focus);
+    let unavailable = l.pick("Эта камера телефона так не умеет", "This phone camera cannot do it");
+    let tip = |ok: bool, text| if ok { text } else { unavailable };
+    let buttons = [
+        (
+            l.pick("Выдержка и ISO", "Shutter & ISO"),
+            exposure.is_some_and(|e| e.enabled),
+            s.streaming && exposure.is_some(),
+            tip(
+                exposure.is_some(),
+                l.pick(
+                    "Яркость задаёте вы: выдержка и чувствительность не меняются сами",
+                    "You set the brightness: shutter and sensitivity stop changing on their own",
+                ),
+            ),
+        ),
+        (
+            l.pick("Ручной фокус", "Manual focus"),
+            focus.is_some_and(|f| f.enabled),
+            s.streaming && focus.is_some(),
+            tip(
+                focus.is_some(),
+                l.pick(
+                    "Расстояние задаёте вы; клик по превью возвращает автофокус",
+                    "You set the distance; clicking the preview returns to autofocus",
+                ),
+            ),
+        ),
+    ];
+    match toggles(ui, buttons) {
+        Some(0) => s.toggle_manual_exposure(),
+        Some(_) => s.toggle_manual_focus(),
+        None => {}
+    }
+    if let Some(e) = exposure.filter(|e| e.enabled) {
+        let name = l.pick("Выдержка", "Shutter speed");
+        caption(ui, name);
+        let text = format!("1/{:.0} {}", 1e6 / e.shutter.max(1) as f64, l.pick("с", "s"));
+        let stops = SHUTTERS.into_iter().map(|n| 1_000_000 / n);
+        let range = (e.shutter_min, e.shutter_max);
+        if let Some(v) = stops_slider(ui, name, s.streaming, e.shutter, stops, range, &text) {
+            s.drag_manual_exposure(None, Some(v));
+        }
+        let name = l.pick("Чувствительность", "Sensitivity");
+        caption(ui, name);
+        let (range, text) = ((e.iso_min, e.iso_max), format!("ISO {}", e.iso));
+        if let Some(v) = stops_slider(ui, name, s.streaming, e.iso, ISOS.into_iter(), range, &text) {
+            s.drag_manual_exposure(Some(v), None);
+        }
+    }
+    if let Some(f) = focus.filter(|f| f.enabled) {
+        let name = l.pick("Расстояние до объекта", "Focus distance");
+        caption(ui, name);
+        let text = distance_label(l, f.distance);
+        if let Some(v) = slider(ui, name, s.streaming, f.distance, (0.0, f.max), f.max / 100.0, &text) {
+            s.drag_manual_focus(v);
+        }
+    }
+}
+
+fn mode_row<T: Copy + PartialEq, const N: usize>(
+    ui: &mut Ui,
+    s: &Session,
+    name: &str,
+    choice: &Option<Choice<T>>,
+    modes: [(T, &str); N],
+) -> Option<T> {
+    caption(ui, name);
+    let unavailable = s.lang.pick("Эта камера телефона так не умеет", "This phone camera cannot do it");
+    let buttons = modes.map(|(mode, label)| {
+        let ok = choice.as_ref().is_some_and(|c| c.available.contains(&mode));
+        let on = choice.as_ref().is_some_and(|c| c.value == mode);
+        (label, on, s.streaming && ok, if ok { "" } else { unavailable })
+    });
+    toggles(ui, buttons).map(|i| modes[i].0)
+}
+
+pub fn picture_card(ui: &mut Ui, s: &mut Session) {
+    let l = s.lang;
+    let off = l.pick("Выкл", "Off");
+    let t = s.look.tuning.clone();
+    let modes = [
+        (Flicker::Auto, l.pick("Авто", "Auto")),
+        (Flicker::Hz50, l.pick("50 Гц", "50 Hz")),
+        (Flicker::Hz60, l.pick("60 Гц", "60 Hz")),
+        (Flicker::Off, off),
+    ];
+    if let Some(m) = mode_row(ui, s, l.pick("Мерцание ламп", "Light flicker"), &t.flicker, modes)
+    {
+        s.set_flicker(m);
+    }
+    let strength = [
+        (Processing::Off, off),
+        (Processing::Fast, l.pick("Обычно", "Normal")),
+        (Processing::High, l.pick("Сильно", "High")),
+    ];
+    let name = l.pick("Шумоподавление", "Noise reduction");
+    if let Some(m) = mode_row(ui, s, name, &t.noise_reduction, strength) {
+        s.set_noise_reduction(m);
+    }
+    if let Some(m) = mode_row(ui, s, l.pick("Резкость", "Sharpness"), &t.sharpness, strength) {
+        s.set_sharpness(m);
+    }
+    let modes = [
+        (Effect::Off, l.pick("Нет", "None")),
+        (Effect::Mono, l.pick("Ч/б", "B&W")),
+        (Effect::Sepia, l.pick("Сепия", "Sepia")),
+        (Effect::Negative, l.pick("Негат.", "Neg.")),
+        (Effect::Aqua, l.pick("Аква", "Aqua")),
+    ];
+    if let Some(m) = mode_row(ui, s, l.pick("Эффект", "Effect"), &t.effect, modes) {
+        s.set_effect(m);
+    }
 }
 
 fn white_balance_row(ui: &mut Ui, s: &mut Session) {
@@ -911,11 +1398,9 @@ fn video_card(ui: &mut Ui, s: &mut Session) {
     if let Some(i) = toggles(ui, buttons) {
         s.set_fps(FPS[i]);
     }
-    bitrate_row(ui, s);
-    codec_row(ui, s);
 }
 
-fn bitrate_row(ui: &mut Ui, s: &mut Session) {
+pub fn bitrate_row(ui: &mut Ui, s: &mut Session) {
     let l = s.lang;
     let name = l.pick("Битрейт", "Bitrate");
     let mut auto = s.settings.bitrate.is_none();
@@ -935,7 +1420,7 @@ fn bitrate_row(ui: &mut Ui, s: &mut Session) {
     }
 }
 
-fn codec_row(ui: &mut Ui, s: &mut Session) {
+pub fn codec_row(ui: &mut Ui, s: &mut Session) {
     let l = s.lang;
     caption(ui, l.pick("Кодек", "Codec"));
     let buttons = Codec::ALL.map(|c| {
@@ -978,7 +1463,7 @@ struct Description {
 }
 
 fn stream_info(s: &Session) -> Option<String> {
-    let (w, h) = s.pipeline.frames.size().filter(|_| s.link == Link::Connected)?;
+    let (w, h) = s.pipeline.frames().size().filter(|_| s.link == Link::Connected)?;
     let codec = s.active_codec.label();
     Some(format!("{w}×{h} · {} {} · {codec}", s.stats.fps.round(), s.lang.pick("к/с", "fps")))
 }
@@ -1002,7 +1487,7 @@ fn describe(s: &Session) -> Description {
             Some(e) => format!("{e} {detail}"),
             None => detail.into(),
         };
-        return d(l.pick("Отключено", "Disconnected"), GRAY, detail);
+        return d(l.pick("Отключено", "Disconnected"), ON_VIDEO.muted, detail);
     }
     let name = match &s.target {
         Some((_, name)) if !name.trim().is_empty() => name.as_str(),
@@ -1011,7 +1496,7 @@ fn describe(s: &Session) -> Description {
     match s.link {
         Link::Connecting => d(
             l.pick("Подключение…", "Connecting…"),
-            YELLOW,
+            ON_VIDEO.yellow,
             l.pick(format!("Подключение к «{name}»…"), format!("Connecting to “{name}”…")),
         ),
         Link::Connected if s.streaming => {
@@ -1019,15 +1504,19 @@ fn describe(s: &Session) -> Description {
                 CameraSide::Back => l.pick("Камера: основная", "Camera: back"),
                 CameraSide::Front => l.pick("Камера: фронтальная", "Camera: front"),
             };
-            let detail = match stream_info(s) {
-                Some(info) => format!("{camera} · {info}"),
-                None => camera.into(),
+            let protection = match s.encrypted() {
+                true => l.pick("зашифровано", "encrypted"),
+                false => l.pick("без шифрования", "not encrypted"),
             };
-            d(l.pick("Трансляция", "Streaming"), GREEN, detail)
+            let detail = match stream_info(s) {
+                Some(info) => format!("{camera} · {info} · {protection}"),
+                None => format!("{camera} · {protection}"),
+            };
+            d(l.pick("Трансляция", "Streaming"), ON_VIDEO.green, detail)
         }
         Link::Connected if s.paused() => d(
             l.pick("Пауза", "Paused"),
-            YELLOW,
+            ON_VIDEO.yellow,
             l.pick(
                 "Камера выключена, чтобы сберечь телефон. Она включится сама.",
                 "The camera is off to protect the phone. It turns back on by itself.",
@@ -1036,7 +1525,7 @@ fn describe(s: &Session) -> Description {
         ),
         Link::Connected => d(
             l.pick("Подключено", "Connected"),
-            YELLOW,
+            ON_VIDEO.yellow,
             match &s.last_error {
                 None => l.pick("Ожидание видеопотока…", "Waiting for video…").into(),
                 Some(e) => format!("{}: {e}", l.pick("Ошибка камеры на телефоне", "Phone camera error")),
@@ -1046,13 +1535,13 @@ fn describe(s: &Session) -> Description {
             let again = l.pick("Повторное подключение…", "Trying again…");
             d(
                 l.pick("Переподключение…", "Reconnecting…"),
-                YELLOW,
+                ON_VIDEO.yellow,
                 s.last_error.as_ref().map_or(again.into(), |e| format!("{e}. {again}")),
             )
         }
         Link::Idle => d(
             l.pick("Ожидание телефона", "Waiting for the phone"),
-            YELLOW,
+            ON_VIDEO.yellow,
             l.pick(
                 format!("Телефон «{name}» не найден в сети. Запустите приложение WiFiCam на телефоне (тот же Wi-Fi)."),
                 format!("“{name}” is not on the network. Start the WiFiCam app on the phone (same Wi-Fi)."),
@@ -1068,11 +1557,11 @@ impl Preview {
         let l = s.lang;
         let area = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(area, Sense::click());
-        ui.painter().rect_filled(area, 12, PREVIEW);
+        ui.painter().rect_filled(area, 12, colors().preview);
 
-        let image = s.pipeline.frames.size().map(|size| fit(area.shrink(1.0), size));
+        let image = s.pipeline.frames().size().map(|size| fit(area.shrink(1.0), size));
         match image {
-            Some(rect) => self.paint_frame(ui, s, rect),
+            Some(rect) => self.paint_frame(ui, &s.pipeline.frames(), rect),
             None => {
                 self.texture = None;
                 ui.painter().text(
@@ -1080,11 +1569,11 @@ impl Preview {
                     Align2::CENTER_CENTER,
                     l.pick("Нет сигнала", "No signal"),
                     FontId::proportional(20.0),
-                    rgb(0x4E5A6E),
+                    colors().preview_muted,
                 );
             }
         }
-        ui.painter().rect_stroke(area, 12, Stroke::new(1.0, CARD_BORDER), StrokeKind::Inside);
+        ui.painter().rect_stroke(area, 12, Stroke::new(1.0, colors().card_border), StrokeKind::Inside);
 
         let status = describe(s);
         badge(ui, area.left_top() + vec2(12.0, 12.0), Align2::LEFT_TOP, status.title, Some(status.color));
@@ -1100,9 +1589,37 @@ impl Preview {
         }
     }
 
-    fn paint_frame(&mut self, ui: &Ui, s: &Session, rect: Rect) {
+    /// Второй телефон в углу: щелчок выводит его в эфир. Зрители этого окошка не видят.
+    fn show_second(&mut self, ui: &mut Ui, s: &mut Session, area: Rect) {
+        let l = s.lang;
+        let Some(other) = s.other() else {
+            self.texture = None;
+            return;
+        };
+        let frames = other.pipeline.frames();
+        let Some(size) = frames.size() else { return };
+        let name = other.target.as_ref().map(|(_, name)| short(name, 18)).unwrap_or_default();
+        let most = area.size() * 0.28;
+        let image = fit(Rect::from_min_size(Pos2::ZERO, most), size).size();
+        let rect = Align2::LEFT_BOTTOM.anchor_size(area.left_bottom() + vec2(12.0, -12.0), image);
+        let r = ui.interact(rect, Id::unique("second phone"), Sense::click());
+        r.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Second phone"));
+        self.paint_frame(ui, &frames, rect);
+        let border = if r.hovered() { colors().checked_border } else { ON_VIDEO.muted };
+        ui.painter().rect_stroke(rect, 2, Stroke::new(1.5, border), StrokeKind::Outside);
+        badge(ui, rect.left_top() + vec2(4.0, 4.0), Align2::LEFT_TOP, &name, None);
+        let clicked = r.clicked();
+        r.on_hover_text(l.pick(
+            "Нажмите, чтобы показать этот телефон. Зрители это окошко не видят.",
+            "Click to put this phone on air. Viewers do not see this small picture.",
+        ));
+        if clicked {
+            s.switch_phone();
+        }
+    }
+
+    fn paint_frame(&mut self, ui: &Ui, frames: &FrameStore, rect: Rect) {
         let ppp = ui.ctx().pixels_per_point();
-        let frames = &s.pipeline.frames;
         let id = frames.id();
         frames.with_latest(|frame| {
             let Some((nv12, w, h)) = frame else { return };
@@ -1170,14 +1687,14 @@ fn fit(area: Rect, (w, h): (usize, usize)) -> Rect {
 }
 
 fn badge(ui: &Ui, pos: Pos2, anchor: Align2, text: &str, dot: Option<Color32>) {
-    let galley = ui.painter().layout_no_wrap(text.into(), FontId::proportional(12.0), TEXT);
+    let galley = ui.painter().layout_no_wrap(text.into(), FontId::proportional(12.0), ON_VIDEO.text);
     let indent = if dot.is_some() { 16.0 } else { 0.0 };
     let rect = anchor.anchor_size(pos, galley.size() + vec2(22.0 + indent, 12.0));
     ui.painter().rect_filled(rect, 13, Color32::from_black_alpha(184));
     if let Some(color) = dot {
         ui.painter().circle_filled(rect.left_center() + vec2(15.5, 0.0), 4.5, color);
     }
-    ui.painter().galley(rect.min + vec2(11.0 + indent, 6.0), galley, TEXT);
+    ui.painter().galley(rect.min + vec2(11.0 + indent, 6.0), galley, ON_VIDEO.text);
 }
 
 #[cfg(test)]
@@ -1190,10 +1707,14 @@ mod tests {
     use std::sync::mpsc;
 
     fn harness(lang: Lang) -> Harness<'static, App> {
+        harness_with(lang, Settings::default())
+    }
+
+    fn harness_with(lang: Lang, settings: Settings) -> Harness<'static, App> {
         Harness::builder().with_size([1320.0, 880.0]).build_eframe(move |cc| {
             let (tx, rx) = mpsc::channel();
             let sink = EventSink { tx, wake: Arc::new(|| {}) };
-            let mut session = Session::new(Settings::default(), lang, None, sink, rx);
+            let mut session = Session::new(settings, lang, None, sink, rx);
             session.persist = false;
             App::new(&cc.egui_ctx, Arc::new(Mutex::new(session)), None)
         })
@@ -1204,7 +1725,7 @@ mod tests {
     fn buttons_change_session() {
         let mut h = harness(Lang::En);
         h.step();
-        for label in ["Portrait mode", "720p", "60", "Mirror"] {
+        for label in ["720p", "60", "Mirror", "Strong blur"] {
             h.get_by_label(label).click();
             h.step();
         }
@@ -1214,7 +1735,7 @@ mod tests {
         }
         let s = h.state().session.lock().unwrap();
         assert!(!s.has_pending(), "ползунки никто не трогал");
-        assert_eq!(s.pipeline.user_rotation(), 90);
+        assert_eq!(s.settings.blur, BlurMode::Strong);
         assert_eq!((s.settings.resolution, s.settings.fps), (Resolution::P720, 60));
         assert_eq!((s.settings.bitrate, s.settings.bitrate()), (None, 4_500_000));
         assert!(!s.pipeline.mirror());
@@ -1226,12 +1747,27 @@ mod tests {
         for lang in [Lang::Ru, Lang::En] {
             let mut h = harness(lang);
             h.run_steps(3);
-            for label in ["540p", "4K", "60", "VP9", "3×"] {
+            for label in ["540p", "4K", "60", "3×"] {
                 let r = h.get_by_label(label).rect();
                 assert!(r.right() <= 1320.0 - MARGIN as f32 - 13.0, "{label} {r:?}");
             }
-            let r = h.get_by_label("0°").rect();
-            assert!(r.left() >= 1320.0 - PANEL_WIDTH - 2.0 * MARGIN as f32, "{r:?}");
+            let left = 1320.0 - PANEL_WIDTH - 2.0 * MARGIN as f32;
+            let r = h.get_by_label(lang.pick("Как есть", "As is")).rect();
+            assert!(r.left() >= left, "{r:?}");
+            // редкие настройки — на странице настроек, туда ведёт кнопка
+            assert!(h.query_by_label("VP9").is_none());
+            h.get_by_label(lang.pick("Другие настройки камеры…", "More camera settings…")).click();
+            h.run_steps(3);
+            for label in ["0°", "VP9", lang.pick("Аква", "Aqua")] {
+                let r = h.get_by_label(label).rect();
+                let inside = r.left() >= left && r.right() <= 1320.0 - MARGIN as f32 - 13.0;
+                assert!(inside && r.bottom() < 880.0, "{label} {r:?}");
+            }
+            h.get_by_label("90°").click();
+            h.get_by_label(lang.pick("Готово", "Done")).click();
+            h.run_steps(3);
+            assert_eq!(h.state().session.lock().unwrap().pipeline.user_rotation(), 90);
+            assert!(h.query_by_label("0°").is_none());
         }
     }
 
@@ -1239,14 +1775,63 @@ mod tests {
     #[test]
     fn tall_window() {
         let mut h = harness(Lang::En);
-        h.set_size(vec2(1395.0, 1060.0));
-        h.run_steps(5);
-        for label in ["VP9", "Portrait mode", "Remove camera"] {
-            let r = h.get_by_label(label).rect();
-            assert!(r.bottom() < 1060.0 - MARGIN as f32, "{label} {r:?}");
+        // в окне пониже до кнопок установки нужно прокрутить, настройки камеры видны сразу
+        for (size, labels) in [
+            (vec2(1278.0, 1410.0), ["More camera settings…", "Strong blur", "3×", "Remove camera"]),
+            (vec2(1395.0, 1060.0), ["More camera settings…", "Strong blur", "3×", "540p"]),
+        ] {
+            h.set_size(size);
+            h.run_steps(5);
+            for label in labels {
+                let r = h.get_by_label(label).rect();
+                assert!(r.bottom() < size.y - MARGIN as f32, "{size} {label} {r:?}");
+            }
         }
         assert!(h.get_by_label("540p").rect().top() > 600.0);
-        assert_eq!(h.state().stretch.iter().filter(|s| **s > 0.0).count(), 1);
+        assert!(h.state().stretch.contains(&0.0), "вытягивается только короткий столбец");
+    }
+
+    /// Кнопки не шире своих столбцов, иначе панель обрезается слева.
+    #[test]
+    fn cards_fit_the_panel() {
+        for lang in [Lang::Ru, Lang::En] {
+            let mut settings = Settings::default();
+            for name in ["WWWWWWWWWWWWWW", "Стол", "Щщщщщщщщщщщщщ"] {
+                looks::save(&mut settings.presets, name, looks::Look::default());
+            }
+            let mut h = harness_with(lang, settings);
+            h.run_steps(5);
+            let title = h.get_by_label("WiFiCam").rect();
+            let left = 1320.0 - PANEL_WIDTH - 2.0 * MARGIN as f32;
+            assert!((title.left() - left).abs() < 1.0, "{lang:?} {title:?} {left}");
+            let card = h.get_by_label(lang.pick("Свои пресеты…", "My presets…")).rect();
+            assert!(card.right() <= 1320.0 - MARGIN as f32 - 13.0, "{card:?}");
+        }
+    }
+
+    /// Свой пресет: сохранить под именем, увидеть кнопкой, удалить со второго нажатия.
+    #[test]
+    fn own_presets() {
+        let mut h = harness(Lang::En);
+        h.step();
+        h.state().session.lock().unwrap().streaming = true;
+        h.get_by_label("My presets…").click();
+        h.run_steps(3);
+        assert!(h.get_by_label("Save the current settings").accesskit_node().is_disabled());
+        h.get_by_label("Preset name").type_text("Desk");
+        h.run_steps(2);
+        h.get_by_label("Save the current settings").click();
+        h.run_steps(2);
+        assert_eq!(h.state().session.lock().unwrap().settings.presets[0].name, "Desk");
+        for label in ["Delete", "Really delete?"] {
+            assert_eq!(h.state().session.lock().unwrap().settings.presets.len(), 1);
+            h.get_by_label(label).click();
+            h.run_steps(2);
+        }
+        assert!(h.state().session.lock().unwrap().settings.presets.is_empty());
+        h.get_by_label("Done").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Preset name").is_none());
     }
 
     /// Код вводится в окне; лишние символы не мешают, без шести цифр кнопка недоступна.
@@ -1268,10 +1853,68 @@ mod tests {
         assert!(h.query_by_label("PIN").is_none() && h.state().code.is_empty());
     }
 
+    /// Пароль версии 1.6–1.7: буквы допустимы, отмена прекращает попытки.
+    #[test]
+    fn phone_password() {
+        let mut h = harness(Lang::En);
+        h.step();
+        h.state().session.lock().unwrap().pairing = Some(Pairing::Password { wrong: true });
+        h.run_steps(3);
+        assert!(
+            h.query_by_label("That password did not work.").is_some() && h.query_by_label("PIN").is_none()
+        );
+        h.get_by_label("Password").type_text("abc 1");
+        h.run_steps(2);
+        assert_eq!(h.state().code, "abc 1");
+        h.state().session.lock().unwrap().want_connected = true;
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Password").is_none() && h.state().code.is_empty());
+        assert!(!h.state().session.lock().unwrap().want_connected);
+    }
+
+    /// Сохранённая тема действует с запуска и на все элементы.
+    #[test]
+    fn saved_theme() {
+        for theme in Theme::ALL {
+            let mut h = harness_with(Lang::En, Settings { theme, ..Settings::default() });
+            h.run_steps(2);
+            let (style, c) = (h.ctx.global_style(), theme.palette());
+            let v = &style.visuals;
+            assert_eq!(v.widgets.inactive.weak_bg_fill, c.control, "{theme:?}");
+            assert_eq!((v.selection.bg_fill, v.selection.stroke.color), (c.checked, c.on_primary));
+            assert_eq!((v.panel_fill, v.dark_mode), (c.window, c.dark));
+        }
+    }
+
+    /// Тема меняется сразу, и на любой из них страница помещается в панель.
+    #[test]
+    fn themes() {
+        for lang in [Lang::Ru, Lang::En] {
+            let mut h = harness(lang);
+            h.step();
+            h.get_by_label(lang.pick("Настройки", "Settings")).click();
+            h.run_steps(2);
+            h.get_by_label(lang.pick("Темы", "Themes")).click();
+            h.run_steps(2);
+            let last = h.get_by_label(lang.pick("Обновления", "Updates")).rect();
+            assert!(last.right() <= 1320.0 - MARGIN as f32, "{last:?}");
+            for theme in Theme::ALL.into_iter().rev() {
+                h.get_by_label(theme.name(lang)).click();
+                h.run_steps(2);
+                assert_eq!(h.state().session.lock().unwrap().settings.theme, theme);
+                assert_eq!(h.ctx.global_style().visuals.panel_fill, theme.palette().window);
+                assert_eq!(h.ctx.global_style().visuals.dark_mode, theme.palette().dark);
+            }
+        }
+    }
+
     #[test]
     fn codec_buttons() {
         let mut h = harness(Lang::En);
         h.step();
+        h.get_by_label("More camera settings…").click();
+        h.run_steps(2);
         let av1 = crate::decoder::supports(Codec::Av1);
         assert_eq!(h.get_by_label("AV1").accesskit_node().is_disabled(), !av1);
         h.get_by_label("AV1").click();
@@ -1374,6 +2017,17 @@ mod tests {
             }
         };
         run(&mut h, Duration::from_secs(seconds));
+        // WIFICAM_SECOND=127.0.0.2 — второй телефон
+        if let Some(addr) =
+            std::env::var("WIFICAM_SECOND").ok().and_then(|a| crate::discovery::parse_address(&a))
+        {
+            let phone = Phone { name: "Second".into(), ..Phone::manual(addr) };
+            let mut s = h.state().session.lock().unwrap();
+            s.add_second(&phone);
+            s.with_other(|s| s.connect(&phone));
+            drop(s);
+            run(&mut h, Duration::from_secs(3));
+        }
         // WIFICAM_CODE_FILE=code.txt — ждать в этом файле код сопряжения с экрана телефона
         if let Ok(file) = std::env::var("WIFICAM_CODE_FILE") {
             let end = Instant::now() + Duration::from_secs(110);
@@ -1398,7 +2052,7 @@ mod tests {
         }
         let s = h.state().session.lock().unwrap();
         assert!(s.streaming && !s.has_pending());
-        println!("{} {:?} {} fps", s.active_codec.label(), s.pipeline.frames.size(), s.stats.fps);
+        println!("{} {:?} {} fps", s.active_codec.label(), s.pipeline.frames().size(), s.stats.fps);
         println!("{} | sound {:?} | {:?}", statistics(&s), s.pipeline.audio.level(), s.audio);
         assert!(s.stats.fps > 0.0 && s.last_error.is_none(), "{:?}", s.last_error);
     }

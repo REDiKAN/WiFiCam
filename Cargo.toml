@@ -23,3 +23,23 @@ strip = "debuginfo"
 # Покадровая обработка 1080p слишком медленная без оптимизаций.
 [profile.dev.package.wificam-core]
 opt-level = 3
+
+# И поиск человека для размытия фона.
+[profile.dev.package.rten]
+opt-level = 3
+[profile.dev.package.rten-gemm]
+opt-level = 3
+[profile.dev.package.rten-simd]
+opt-level = 3
+[profile.dev.package.rten-tensor]
+opt-level = 3
+[profile.dev.package.rten-vecmath]
+opt-level = 3
+
+# Как и вывод ключа из пароля с шифрованием видео.
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.polyval]
+opt-level = 3

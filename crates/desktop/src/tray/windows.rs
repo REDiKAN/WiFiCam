@@ -1,6 +1,6 @@
 //! Невидимое окно в своём потоке принимает сообщения значка и глобального сочетания клавиш.
 
-use super::{icon, State, ICON_SIZE};
+use super::{icon_with, Badge, State, ICON_SIZE};
 use crate::engine::Action;
 use std::cell::RefCell;
 use std::sync::{mpsc, Arc, Mutex};
@@ -17,6 +17,8 @@ type Actions = Arc<dyn Fn(Action) + Send + Sync>;
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 const HOTKEY_MESSAGE: u32 = WM_APP + 2;
 const HOTKEY_ID: i32 = 1;
+const SWITCH_ID: i32 = 2;
+const CAMERA_ID: i32 = 3;
 
 /// Окно трея; 0 — не создано.
 static WINDOW: Mutex<isize> = Mutex::new(0);
@@ -25,7 +27,6 @@ struct Context {
     act: Actions,
     state: Arc<Mutex<State>>,
     taskbar_created: u32,
-    icon: HICON,
 }
 
 thread_local! {
@@ -53,19 +54,23 @@ fn copy_text(to: &mut [u16], text: &str) {
     }
 }
 
-fn add_icon(window: HWND, icon: HICON, status: &str) -> bool {
+/// Показывает значок и подсказку: `NIM_ADD` или `NIM_MODIFY`.
+fn show_icon(window: HWND, message: NOTIFY_ICON_MESSAGE, state: &State) {
     let mut d = data(window);
     d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     d.uCallbackMessage = TRAY_MESSAGE;
-    d.hIcon = icon;
-    copy_text(&mut d.szTip, &format!("WiFiCam — {status}"));
-    // SAFETY: структура заполнена и живёт до конца вызова.
-    unsafe { Shell_NotifyIconW(NIM_ADD, &d) }.as_bool()
+    d.hIcon = create_icon(state.badge);
+    copy_text(&mut d.szTip, &format!("WiFiCam — {}", state.status));
+    // SAFETY: структура заполнена и живёт до конца вызова; система делает себе копию значка.
+    unsafe {
+        let _ = Shell_NotifyIconW(message, &d);
+        let _ = DestroyIcon(d.hIcon);
+    }
 }
 
-fn create_icon() -> HICON {
+fn create_icon(badge: Badge) -> HICON {
     let size = ICON_SIZE as i32;
-    let mut bgra = icon();
+    let mut bgra = icon_with(badge);
     bgra.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
     let mask = [0u8; ICON_SIZE * ICON_SIZE / 8];
     // SAFETY: размеры буферов соответствуют заявленным.
@@ -105,17 +110,9 @@ impl Tray {
     }
 
     pub fn update(&mut self, state: State) {
-        let mut old = self.state.lock().unwrap();
-        if *old != state {
-            let mut d = data(self.hwnd());
-            d.uFlags = NIF_TIP;
-            copy_text(&mut d.szTip, &format!("WiFiCam — {}", state.status));
-            *old = state;
-            drop(old);
-            // SAFETY: значок принадлежит нашему окну.
-            unsafe {
-                let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
-            }
+        if *self.state.lock().unwrap() != state {
+            *self.state.lock().unwrap() = state.clone();
+            show_icon(self.hwnd(), NIM_MODIFY, &state);
         }
     }
 
@@ -149,8 +146,8 @@ pub fn available() -> bool {
     true
 }
 
-/// Занимает сочетание клавиш для шторки; `None` — оно занято другой программой.
-pub fn register_hotkey() -> Option<&'static str> {
+/// Занимает сочетания клавиш; `None` — клавиша шторки занята другой программой, пустое имя — занята эта.
+pub fn register_hotkey() -> Option<crate::hotkey::Keys> {
     let window = *WINDOW.lock().unwrap();
     if window == 0 {
         return None;
@@ -158,11 +155,23 @@ pub fn register_hotkey() -> Option<&'static str> {
     // SAFETY: SendMessage выполнит регистрацию в потоке окна.
     let shortcut =
         unsafe { SendMessageW(HWND(window as *mut _), HOTKEY_MESSAGE, Some(WPARAM(0)), Some(LPARAM(0))) };
-    match shortcut.0 {
-        1 => Some("Ctrl+Alt+S"),
-        2 => Some("Ctrl+Alt+Shift+S"),
-        _ => None,
-    }
+    let mods = match shortcut.0 & 0xF {
+        1 => "Ctrl+Alt",
+        2 => "Ctrl+Alt+Shift",
+        _ => return None,
+    };
+    let name = |bit: isize, key: &str| {
+        if shortcut.0 & bit != 0 {
+            format!("{mods}+{key}")
+        } else {
+            String::new()
+        }
+    };
+    Some(crate::hotkey::Keys {
+        shutter: format!("{mods}+S"),
+        switch: name(0x10, "W"),
+        camera: name(0x20, "F"),
+    })
 }
 
 fn create(act: Actions, state: Arc<Mutex<State>>) -> windows::core::Result<isize> {
@@ -190,15 +199,13 @@ fn create(act: Actions, state: Arc<Mutex<State>>) -> windows::core::Result<isize
             Some(instance),
             None,
         )?;
-        let icon = create_icon();
-        let status = state.lock().unwrap().status;
+        let shown = state.lock().unwrap().clone();
         CONTEXT.set(Some(Context {
             act,
             state,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
-            icon,
         }));
-        add_icon(window, icon, status);
+        show_icon(window, NIM_ADD, &shown);
         Ok(window.0 as isize)
     }
 }
@@ -241,10 +248,14 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, w: WPARAM, l: LPAR
             let mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
             for (i, mods) in [mods, mods | MOD_SHIFT].into_iter().enumerate() {
                 if RegisterHotKey(Some(window), HOTKEY_ID, mods, b'S' as u32).is_ok() {
-                    return LRESULT(i as isize + 1);
+                    let second = RegisterHotKey(Some(window), SWITCH_ID, mods, b'W' as u32).is_ok();
+                    let camera = RegisterHotKey(Some(window), CAMERA_ID, mods, b'F' as u32).is_ok();
+                    return LRESULT(i as isize + 1 + ((second as isize) << 4) + ((camera as isize) << 5));
                 }
             }
         }
+        WM_HOTKEY if w.0 as i32 == SWITCH_ID => act(Action::Switch),
+        WM_HOTKEY if w.0 as i32 == CAMERA_ID => act(Action::Camera),
         WM_HOTKEY => act(Action::Shutter),
         WM_CLOSE => {
             let _ = DestroyWindow(window);
@@ -252,24 +263,37 @@ unsafe extern "system" fn window_proc(window: HWND, msg: u32, w: WPARAM, l: LPAR
         WM_DESTROY => PostQuitMessage(0),
         // Проводник перезапустился — значок нужно добавить заново
         _ if with_context(|c| c.taskbar_created) == Some(msg) => {
-            with_context(|c| add_icon(window, c.icon, c.state.lock().unwrap().status));
+            if let Some(state) = with_context(|c| c.state.lock().unwrap().clone()) {
+                show_icon(window, NIM_ADD, &state);
+            }
         }
         _ => return DefWindowProcW(window, msg, w, l),
     }
     LRESULT(0)
 }
 
-fn menu_items(l: Lang, s: &State) -> [Option<(&'static str, bool, Action)>; 8] {
-    [
-        Some((l.pick("Открыть WiFiCam", "Open WiFiCam"), false, Action::Open)),
+fn menu_items(l: Lang, s: &State) -> Vec<Option<(String, MENU_ITEM_FLAGS, Action)>> {
+    let check = |on| if on { MF_CHECKED } else { MF_STRING };
+    let record = if s.recording || s.can_record { MF_STRING } else { MF_GRAYED };
+    let mut items = vec![
+        Some((l.pick("Открыть WiFiCam", "Open WiFiCam"), MF_STRING, Action::Open)),
         None,
-        Some((l.pick("Шторка", "Shutter"), s.shutter, Action::Shutter)),
-        Some((l.pick("Зеркало", "Mirror"), s.mirror, Action::Mirror)),
-        Some((l.pick("Снимок в буфер обмена", "Copy a snapshot"), false, Action::Snapshot)),
-        Some((l.pick("Настройки…", "Settings…"), false, Action::OpenSettings)),
+        Some((l.pick("Шторка", "Shutter"), check(s.shutter), Action::Shutter)),
+        Some((l.pick("Зеркало", "Mirror"), check(s.mirror), Action::Mirror)),
+        Some((s.record_label(), record, Action::Record)),
+        Some((l.pick("Снимок в буфер обмена", "Copy a snapshot"), MF_STRING, Action::Snapshot)),
+        Some((l.pick("Настройки…", "Settings…"), MF_STRING, Action::OpenSettings)),
         None,
-        Some((l.pick("Выход", "Quit"), false, Action::Quit)),
+        Some((l.pick("Выход", "Quit"), MF_STRING, Action::Quit)),
     ]
+    .into_iter()
+    .map(|item| item.map(|(text, flags, action)| (text.to_owned(), flags, action)))
+    .collect::<Vec<_>>();
+    if let Some(label) = s.switch_label() {
+        let flags = if s.can_switch { MF_STRING } else { MF_GRAYED };
+        items.insert(2, Some((label, flags, Action::Switch)));
+    }
+    items
 }
 
 fn show_menu(window: HWND, state: &State) -> Option<Action> {
@@ -279,10 +303,7 @@ fn show_menu(window: HWND, state: &State) -> Option<Action> {
         let menu = CreatePopupMenu().ok()?;
         for (i, item) in items.iter().enumerate() {
             let _ = match item {
-                Some((text, checked, _)) => {
-                    let flags = if *checked { MF_STRING | MF_CHECKED } else { MF_STRING };
-                    AppendMenuW(menu, flags, i + 1, &HSTRING::from(*text))
-                }
+                Some((text, flags, _)) => AppendMenuW(menu, *flags, i + 1, &HSTRING::from(text)),
                 None => AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()),
             };
         }

@@ -277,6 +277,22 @@ impl App {
                     button(Button::Allow, l.pick("Разрешить", "Allow"), ALLOW),
                     deny,
                 ],
+                Prompt::Password { pc, password } => vec![
+                    line(l.pick("Пароль для компьютера", "Password for the computer"), 24.0, WHITE, 0.0, true),
+                    line(password, 40.0, GREEN, 12.0, true),
+                    line(pc, 16.0, TEXT, 12.0, false),
+                    line(
+                        l.pick(
+                            "На этом компьютере WiFiCam 1.6–1.7. Введите пароль в его настройках: «Общие» › «Безопасность соединения». Если подключаетесь не вы — нажмите «Отказать».",
+                            "This computer runs WiFiCam 1.6–1.7. Enter the password in its settings: General › Connection security. If this is not you, press Deny.",
+                        ),
+                        13.0,
+                        HINT,
+                        12.0,
+                        false,
+                    ),
+                    deny,
+                ],
             };
         }
         let connected = ui.pc.is_some();
