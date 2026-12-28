@@ -26,7 +26,7 @@ public partial class MainWindow
     private void ApplyDrawingToService()
     {
         if (_handDrawing == null) return;
-        _handDrawing.SetStyle(_settings.Drawing.Color, _settings.Drawing.Thickness);
+        _handDrawing.SetOptions(_settings.Drawing.Color, _settings.Drawing.Thickness, _settings.Drawing.Mode, _settings.Drawing.DwellTimeMs);
         _handDrawing.SetEnabled(_settings.Drawing.Enabled);
     }
 

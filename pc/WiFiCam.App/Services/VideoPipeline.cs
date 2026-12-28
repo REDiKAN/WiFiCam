@@ -29,6 +29,9 @@ public sealed unsafe class VideoPipeline : IDisposable
 
     private byte[] _nv12 = new byte[1920 * 1080 * 3 / 2];
     private byte[] _rot = new byte[1920 * 1080 * 3 / 2]; // промежуточный кадр для поворота 90/270
+    private byte[] _cleanNv12 = Array.Empty<byte>(); // чистый кадр (без оверлеев/рисунка) для распознавания жестов
+    private int _cleanW, _cleanH;
+    private bool _hasClean;
     private int _width;
     private int _height;
     private bool _hasFrame;
@@ -250,6 +253,7 @@ public sealed unsafe class VideoPipeline : IDisposable
             {
                 // Шторка: чёрный кадр, надпись, таймер, фоновая картинка и/или сигналограмма вместо камеры.
                 _shutterRenderer.RenderNv12(_nv12, w, h, _shutterCfg, ShutterElapsed, _micMeter);
+                _hasClean = false;
             }
             else
             {
@@ -260,6 +264,14 @@ public sealed unsafe class VideoPipeline : IDisposable
                     Nv12Converter.ComposeYuv420ToNv12(y, u, v, ys, us, vs, w, h, _nv12, rotation, mirror, _rot);
                 else
                     Nv12Converter.ComposeNv12(y, ys, w, h, _nv12, rotation, mirror, _rot);
+
+                // Чистый кадр (только камера, с зеркалом/поворотом) для распознавания жестов — до оверлеев и рисунка.
+                int cleanLen = w * h * 3 / 2;
+                if (_cleanNv12.Length < cleanLen) _cleanNv12 = new byte[cleanLen];
+                Buffer.BlockCopy(_nv12, 0, _cleanNv12, 0, cleanLen);
+                _cleanW = w;
+                _cleanH = h;
+                _hasClean = true;
 
                 // Оверлеи: время/дата, имя/фамилия/должность, рамка, водяные знаки.
                 var overlays = _overlay;
@@ -328,6 +340,28 @@ public sealed unsafe class VideoPipeline : IDisposable
         }
     }
 
+    /// <summary>Копия последнего чистого NV12-кадра камеры (без оверлеев, сигналограммы и рисунка) для распознавания рук.</summary>
+    public bool TryGetCleanNv12(out byte[] nv12, out int width, out int height)
+    {
+        lock (_frameLock)
+        {
+            if (!_hasClean || _cleanW <= 0 || _cleanH <= 0)
+            {
+                nv12 = Array.Empty<byte>();
+                width = 0;
+                height = 0;
+                return false;
+            }
+            int len = _cleanW * _cleanH * 3 / 2;
+            var copy = new byte[len];
+            Buffer.BlockCopy(_cleanNv12, 0, copy, 0, len);
+            nv12 = copy;
+            width = _cleanW;
+            height = _cleanH;
+            return true;
+        }
+    }
+
     /// <summary>Сбрасывает признаки наличия кадра (поток остановлен).</summary>
     public void ResetFrame()
     {
@@ -336,6 +370,9 @@ public sealed unsafe class VideoPipeline : IDisposable
             _hasFrame = false;
             _width = 0;
             _height = 0;
+            _hasClean = false;
+            _cleanW = 0;
+            _cleanH = 0;
             _fps = 0;
             _fpsCounter = 0;
             _fpsWindowStart = Environment.TickCount64;

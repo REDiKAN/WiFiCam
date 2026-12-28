@@ -10,6 +10,11 @@ public sealed class HandResult
 {
     public float[] X { get; } = new float[21];
     public float[] Y { get; } = new float[21];
+    // Метрические 3D-координаты кисти (world landmarks) — не зависят от расстояния до камеры и перспективы
+    public float[] WorldX { get; } = new float[21];
+    public float[] WorldY { get; } = new float[21];
+    public float[] WorldZ { get; } = new float[21];
+    public bool HasWorld { get; set; }
     public float Confidence { get; set; }
     public int ImageW { get; set; }
     public int ImageH { get; set; }
@@ -29,10 +34,17 @@ public sealed class HandGestureRecognizer : IDisposable
     private const float PalmScoreThreshold = 0.5f;
     private const float PalmNmsThreshold = 0.3f;
     private const float HandConfidenceThreshold = 0.55f;
+    private const int PalmRefreshFrames = 10; // как часто перепроверять положение ладони детектором (≈ раз в 0.4 с)
 
     private InferenceSession? _palmSession;
     private InferenceSession? _handSession;
     private bool _disposed;
+
+    // Трекинг: после успешного распознавания модель 21 точки запускается по прошлой области ладони каждый кадр,
+    // а детектор ладони — только при потере руки или периодически для подстройки.
+    private PalmCandidate? _trackedPalm;
+    private int _frameIndex;
+    private int _lastPalmFrame = -100;
 
     // Кадр детектора (уменьшенный RGB, максимум 960 по длинной стороне)
     private byte[] _rgb = Array.Empty<byte>();
@@ -81,29 +93,94 @@ public sealed class HandGestureRecognizer : IDisposable
         Log.Write("HandGestureRecognizer: models loaded");
     }
 
-    /// <summary>Находит руку на кадре BGRA (снимок превью) и возвращает 21 точку или null.</summary>
-    public HandResult? Detect(byte[] bgra, int width, int height)
+    /// <summary>
+    /// Находит руку на чистом NV12-кадре (без оверлеев и рисунка) и возвращает 21 точку или null.
+    /// Пока рука удерживается, модель 21 точки работает по прошлой области ладони (быстро, ~20–30 раз/с);
+    /// детектор ладони перезапускается при потере или раз в PalmRefreshFrames кадров.
+    /// </summary>
+    public HandResult? DetectNv12(byte[] nv12, int width, int height)
     {
         if (_disposed || _palmSession == null || _handSession == null) return null;
-        if (bgra.Length < width * height * 4 || width <= 0 || height <= 0) return null;
+        if (nv12.Length < width * height * 3 / 2 || width <= 0 || height <= 0 || (width & 1) != 0 || (height & 1) != 0) return null;
 
-        PrepareRgb(bgra, width, height);
-        var palms = DetectPalms();
-        if (palms.Count == 0) return null;
+        PrepareRgbFromNv12(nv12, width, height);
+        _frameIndex++;
 
-        HandResult? best = null;
-        foreach (var palm in palms)
+        HandResult? hand = null;
+        bool refresh = _trackedPalm == null || (_frameIndex - _lastPalmFrame) >= PalmRefreshFrames;
+
+        if (!refresh && _trackedPalm != null)
         {
-            var hand = EstimateHand(palm);
-            if (hand != null && (best == null || hand.Confidence > best.Confidence))
-                best = hand;
+            hand = EstimateHand(_trackedPalm);
+            if (hand == null) refresh = true;
         }
-        return best;
+
+        if (refresh)
+        {
+            _lastPalmFrame = _frameIndex;
+            var palms = DetectPalms();
+            HandResult? best = null;
+            PalmCandidate? bestPalm = null;
+            foreach (var palm in palms)
+            {
+                var h = EstimateHand(palm);
+                if (h != null && (best == null || h.Confidence > best.Confidence))
+                {
+                    best = h;
+                    bestPalm = palm;
+                }
+            }
+            if (best != null)
+            {
+                hand = best;
+                _trackedPalm = bestPalm;
+            }
+            else if (hand == null && _trackedPalm != null)
+            {
+                // детектор ладони не нашёл руку — пробуем ещё раз по прошлому треку
+                hand = EstimateHand(_trackedPalm);
+                if (hand == null) _trackedPalm = null;
+            }
+            else if (hand == null)
+            {
+                _trackedPalm = null;
+            }
+        }
+
+        if (hand != null && _trackedPalm != null)
+            UpdateTrackedPalm(_trackedPalm, hand);
+        return hand;
+    }
+
+    /// <summary>Пересчитывает область ладони и 7 опорных точек по результату модели 21 точки (для трекинга).</summary>
+    private static void UpdateTrackedPalm(PalmCandidate palm, HandResult h)
+    {
+        // Индексы MediaPipe: 0 — запястье, 5,9,13,17 — основания пальцев, 1,2 — большой палец
+        ReadOnlySpan<int> ids = stackalloc int[] { 0, 5, 9, 13, 17, 1, 2 };
+        float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
+        for (int k = 0; k < 7; k++)
+        {
+            int id = ids[k];
+            float x = h.X[id], y = h.Y[id];
+            palm.Landmarks[k * 2] = x;
+            palm.Landmarks[k * 2 + 1] = y;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+        }
+        float bw = Math.Max(8f, maxX - minX), bh = Math.Max(8f, maxY - minY);
+        float ex = bw * 0.35f, ey = bh * 0.35f;
+        palm.X1 = minX - ex;
+        palm.X2 = maxX + ex;
+        palm.Y1 = minY - ey;
+        palm.Y2 = maxY + ey;
+        palm.Score = h.Confidence;
     }
 
     // ------------------------------------------------------------ подготовка уменьшенного RGB-кадра
 
-    private void PrepareRgb(byte[] bgra, int w, int h)
+    private void PrepareRgbFromNv12(byte[] nv12, int w, int h)
     {
         float scale = Math.Min(1f, (float)DetectLongSide / Math.Max(w, h));
         int dw = Math.Max(8, (int)Math.Round(w * scale));
@@ -116,48 +193,62 @@ public sealed class HandGestureRecognizer : IDisposable
         }
 
         var rgb = _rgb;
-        if (dw == w && dh == h)
-        {
-            int n = w * h;
-            for (int i = 0, s = 0, d = 0; i < n; i++, s += 4, d += 3)
-            {
-                rgb[d] = bgra[s + 2];
-                rgb[d + 1] = bgra[s + 1];
-                rgb[d + 2] = bgra[s];
-            }
-            return;
-        }
-
         float sxStep = (float)w / dw;
         float syStep = (float)h / dh;
         int di = 0;
         for (int y = 0; y < dh; y++)
         {
             float sy = (y + 0.5f) * syStep - 0.5f;
+            if (sy < 0) sy = 0; else if (sy > h - 1) sy = h - 1;
             for (int x = 0; x < dw; x++)
             {
                 float sx = (x + 0.5f) * sxStep - 0.5f;
-                SampleBgraToRgb(bgra, w, h, sx, sy, out float r, out float g, out float b);
-                rgb[di++] = (byte)Math.Clamp((int)MathF.Round(r), 0, 255);
-                rgb[di++] = (byte)Math.Clamp((int)MathF.Round(g), 0, 255);
-                rgb[di++] = (byte)Math.Clamp((int)MathF.Round(b), 0, 255);
+                if (sx < 0) sx = 0; else if (sx > w - 1) sx = w - 1;
+                SampleNv12ToRgb(nv12, w, h, sx, sy, out byte r, out byte g, out byte b);
+                rgb[di++] = r;
+                rgb[di++] = g;
+                rgb[di++] = b;
             }
         }
     }
 
-    private static void SampleBgraToRgb(byte[] bgra, int w, int h, float sx, float sy, out float r, out float g, out float b)
+    /// <summary>NV12 (limited range) → RGB, билинейная выборка яркости и цветности.</summary>
+    private static void SampleNv12ToRgb(byte[] nv12, int w, int h, float sx, float sy, out byte rOut, out byte gOut, out byte bOut)
     {
-        if (sx < 0) sx = 0; else if (sx > w - 1) sx = w - 1;
-        if (sy < 0) sy = 0; else if (sy > h - 1) sy = h - 1;
         int x0 = (int)sx, y0 = (int)sy;
         int x1 = x0 + 1 < w ? x0 + 1 : x0;
         int y1 = y0 + 1 < h ? y0 + 1 : y0;
         float fx = sx - x0, fy = sy - y0;
-        int i00 = (y0 * w + x0) * 4, i10 = (y0 * w + x1) * 4, i01 = (y1 * w + x0) * 4, i11 = (y1 * w + x1) * 4;
-        float w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
-        b = bgra[i00] * w00 + bgra[i10] * w10 + bgra[i01] * w01 + bgra[i11] * w11;
-        g = bgra[i00 + 1] * w00 + bgra[i10 + 1] * w10 + bgra[i01 + 1] * w01 + bgra[i11 + 1] * w11;
-        r = bgra[i00 + 2] * w00 + bgra[i10 + 2] * w10 + bgra[i01 + 2] * w01 + bgra[i11 + 2] * w11;
+        int yRow0 = y0 * w, yRow1 = y1 * w;
+        float yv = nv12[yRow0 + x0] * (1 - fx) * (1 - fy) + nv12[yRow0 + x1] * fx * (1 - fy) +
+                   nv12[yRow1 + x0] * (1 - fx) * fy + nv12[yRow1 + x1] * fx * fy;
+
+        int uw = w >> 1, uh = h >> 1;
+        float ux = sx * 0.5f, uy = sy * 0.5f;
+        if (ux > uw - 1) ux = uw - 1;
+        if (uy > uh - 1) uy = uh - 1;
+        if (ux < 0) ux = 0;
+        if (uy < 0) uy = 0;
+        int ux0 = (int)ux, uy0 = (int)uy;
+        int ux1 = ux0 + 1 < uw ? ux0 + 1 : ux0;
+        int uy1 = uy0 + 1 < uh ? uy0 + 1 : uy0;
+        float fux = ux - ux0, fuy = uy - uy0;
+        int uvBase = w * h;
+        int uv00 = uvBase + uy0 * w + ux0 * 2;
+        int uv10 = uvBase + uy0 * w + ux1 * 2;
+        int uv01 = uvBase + uy1 * w + ux0 * 2;
+        int uv11 = uvBase + uy1 * w + ux1 * 2;
+        float w00 = (1 - fux) * (1 - fuy), w10 = fux * (1 - fuy), w01 = (1 - fux) * fuy, w11 = fux * fuy;
+        float u = nv12[uv00] * w00 + nv12[uv10] * w10 + nv12[uv01] * w01 + nv12[uv11] * w11;
+        float v = nv12[uv00 + 1] * w00 + nv12[uv10 + 1] * w10 + nv12[uv01 + 1] * w01 + nv12[uv11 + 1] * w11;
+
+        float c = yv - 16f, d = u - 128f, e = v - 128f;
+        float r = (298f * c + 409f * e + 128f) / 256f;
+        float g = (298f * c - 100f * d - 208f * e + 128f) / 256f;
+        float b = (298f * c + 516f * d + 128f) / 256f;
+        rOut = (byte)(r < 0 ? 0 : r > 255 ? 255 : (int)MathF.Round(r));
+        gOut = (byte)(g < 0 ? 0 : g > 255 ? 255 : (int)MathF.Round(g));
+        bOut = (byte)(b < 0 ? 0 : b > 255 ? 255 : (int)MathF.Round(b));
     }
 
     private static void SampleRgb(byte[] rgb, int w, int h, float sx, float sy, out float r, out float g, out float b, bool zeroOutOfBounds)
@@ -383,6 +474,7 @@ public sealed class HandGestureRecognizer : IDisposable
         double ocy = sa * cx + ca * cy + invTy;
 
         var result = new HandResult { Confidence = conf, ImageW = sw, ImageH = sh };
+        float worldEnergy = 0f;
         for (int i = 0; i < 21; i++)
         {
             double lx = (rawLm[i * 3] - HandSize / 2.0) * scaleFactor;
@@ -392,9 +484,14 @@ public sealed class HandGestureRecognizer : IDisposable
             double rly = lx * sa + ly * ca;
             result.X[i] = (float)(rlx + ocx + padBiasX);
             result.Y[i] = (float)(rly + ocy + padBiasY);
+            float wx = rawWorld[i * 3], wy = rawWorld[i * 3 + 1], wz = rawWorld[i * 3 + 2];
+            result.WorldX[i] = wx;
+            result.WorldY[i] = wy;
+            result.WorldZ[i] = wz;
+            worldEnergy += Math.Abs(wx) + Math.Abs(wy) + Math.Abs(wz);
         }
+        result.HasWorld = worldEnergy > 1e-4f;
         _ = handedness;
-        _ = rawWorld;
         return result;
     }
 

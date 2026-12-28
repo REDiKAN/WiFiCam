@@ -1093,21 +1093,37 @@
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
                                 <TextBlock Text="РИСОВАНИЕ ЖЕСТАМИ" Style="{StaticResource SectionTitle}"/>
-                                <CheckBox x:Name="DrawingEnabledCheck" Content="Включить рисование жестами (три пальца вместе)"
+                                <CheckBox x:Name="DrawingEnabledCheck" Content="Включить рисование жестами"
                                           Style="{StaticResource DarkCheck}" Margin="0,2,0,0" Click="Drawing_Changed"/>
                                 <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
                                            Margin="0,8,0,0" LineHeight="16"
-                                           Text="Соедините три пальца вместе — в этом месте ставится точка. Затем разведите пальцы, подвигайте рукой и снова соедините три пальца — появится линия между точками. Рука должна быть видна в кадре камеры; лучше при хорошем освещении."/>
+                                           Text="Поднимите только указательный палец — линия рисуется за его кончиком; сожмите руку в кулак или откройте ладонь — рисование останавливается. В режиме «По точкам» наведите указательный палец и подержите неподвижно — появится точка; переведите палец и снова подержите — точки соединятся линией. Рука должна быть видна в кадре камеры; лучше при хорошем освещении."/>
                                 <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
                                            Margin="0,6,0,0" LineHeight="16"
-                                           Text="Рисунок накладывается поверх видео: виден в превью, виртуальной камере, снимке и записи (при включённой шторке скрыт). Кисть распознаётся на ПК моделью MediaPipe Hands ~10–15 раз в секунду; первая загрузка модели занимает пару секунд."/>
+                                           Text="Рисунок накладывается поверх видео: виден в превью, виртуальной камере, снимке и записи (при включённой шторке скрыт). Кисть распознаётся на ПК моделью MediaPipe Hands ~20–25 раз в секунду по чистому кадру камеры; первая загрузка модели занимает пару секунд."/>
                             </StackPanel>
                         </Border>
 
                         <Border Style="{StaticResource Card}">
                             <StackPanel>
-                                <TextBlock Text="ЦВЕТ И ТОЛЩИНА" Style="{StaticResource SectionTitle}"/>
-                                <Grid>
+                                <TextBlock Text="РЕЖИМ, ЦВЕТ И ТОЛЩИНА" Style="{StaticResource SectionTitle}"/>
+                                <TextBlock Text="Режим рисования" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,6"/>
+                                <ComboBox x:Name="DrawingModeCombo" Style="{StaticResource DarkCombo}" SelectionChanged="Drawing_Changed">
+                                    <ComboBoxItem Content="Линия — рисовать указательным пальцем"/>
+                                    <ComboBoxItem Content="По точкам — навести и подождать"/>
+                                </ComboBox>
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="56"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Задержка наведения" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,0,12,0"/>
+                                    <Slider x:Name="DrawingDwellSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Minimum="0.4" Maximum="1.5"
+                                            TickFrequency="0.1" SmallChange="0.1" LargeChange="0.2" Value="0.7" ValueChanged="Drawing_Changed"/>
+                                    <TextBlock x:Name="DrawingDwellVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="0.7 с"/>
+                                </Grid>
+                                <Grid Margin="0,12,0,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
@@ -1161,7 +1177,7 @@
                                FontSize="12" Margin="2,8,0,0"/>
                     <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
                                Margin="2,8,0,0" LineHeight="16"
-                               Text="В предпросмотре виден живой кадр с рисунком и курсором руки. Когда рисование включено, в главном окне также показываются точка-якорь и пунктир будущей линии."/>
+                               Text="В предпросмотре виден живой кадр с рисунком и курсором руки; кольцо вокруг курсора показывает прогресс удержания в режиме «По точкам»."/>
                 </StackPanel>
             </Grid>
 

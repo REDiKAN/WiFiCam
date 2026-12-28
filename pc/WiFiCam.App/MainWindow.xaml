@@ -324,7 +324,7 @@
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
                                     <ToggleButton x:Name="BtnDraw" Grid.Column="0" Content="Рисование"
-                                                  ToolTip="Рисовать жестами: соедините три пальца вместе — ставится точка; разведите пальцы, подвигайте рукой и снова соедините три пальца — появится линия. Настройки — в «Настройки… → Рисование»."
+                                                  ToolTip="Рисовать жестами: поднимите указательный палец — линия идёт за кончиком, кулак или открытая ладонь — пауза. В режиме «По точкам» наведите палец и подержите неподвижно, затем переведите и снова подержите. Настройки — в «Настройки… → Рисование»."
                                                   Style="{StaticResource PillToggle}" Click="BtnDraw_Click"/>
                                     <Button x:Name="BtnDrawClear" Grid.Column="2" Content="Очистить" IsEnabled="False"
                                             ToolTip="Очистить рисунок" Style="{StaticResource PillButton}" Click="BtnDrawClear_Click"/>

@@ -1031,6 +1031,7 @@ public partial class SettingsWindow : Window
             RefreshVoiceMicList(SelectedVoiceMicName.Length > 0 ? SelectedVoiceMicName : S.Signalgram.MicDeviceName);
             if (ShutterPanel.Visibility == Visibility.Visible) RenderShutterPreview();
             if (SignalgramPanel.Visibility == Visibility.Visible) RenderSignalgramPreview();
+            UpdateDrawingValueLabels();
             UpdateDrawingStatus();
             if (ThemesPanelScroll.Visibility == Visibility.Visible) BuildThemeCards();
         }));
@@ -1311,7 +1312,15 @@ public partial class SettingsWindow : Window
         var d = S.Drawing;
         _drawingColor = d.Color ?? DrawingSettings.DefaultColor;
         DrawingEnabledCheck.IsChecked = d.Enabled;
-        SetSlider(DrawingThicknessSlider, d.Thickness);
+        bool prev = _loading;
+        _loading = true;
+        try
+        {
+            DrawingModeCombo.SelectedIndex = d.Mode == DrawingSettings.ModeDwell ? 1 : 0;
+            SetSlider(DrawingDwellSlider, d.DwellTimeMs / 1000.0);
+            SetSlider(DrawingThicknessSlider, d.Thickness);
+        }
+        finally { _loading = prev; }
         UpdateDrawingColorUi();
         UpdateDrawingValueLabels();
         UpdateDrawingStatus();
@@ -1322,6 +1331,9 @@ public partial class SettingsWindow : Window
     private void UpdateDrawingValueLabels()
     {
         DrawingThicknessVal.Text = $"{DrawingThicknessSlider.Value:0} px";
+        DrawingDwellVal.Text = Loc.IsEnglish ? $"{DrawingDwellSlider.Value:0.0} s" : $"{DrawingDwellSlider.Value:0.0} с";
+        bool dwell = DrawingModeCombo.SelectedIndex == 1;
+        if (DrawingDwellSlider.IsEnabled != dwell) DrawingDwellSlider.IsEnabled = dwell;
     }
 
     private void Drawing_Changed(object sender, RoutedEventArgs e)
@@ -1337,8 +1349,10 @@ public partial class SettingsWindow : Window
         var d = new DrawingSettings
         {
             Enabled = DrawingEnabledCheck.IsChecked == true,
+            Mode = DrawingModeCombo.SelectedIndex == 1 ? DrawingSettings.ModeDwell : DrawingSettings.ModeFree,
             Color = _drawingColor,
-            Thickness = DrawingThicknessSlider.Value
+            Thickness = DrawingThicknessSlider.Value,
+            DwellTimeMs = (int)Math.Round(DrawingDwellSlider.Value * 1000.0)
         };
         d.Normalize();
         return d;
