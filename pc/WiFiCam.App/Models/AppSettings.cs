@@ -93,7 +93,7 @@ public sealed class AppSettings
         LowBatteryAction = NormalizeAction(LowBatteryAction);
         OverheatAction = NormalizeAction(OverheatAction);
         AudioSource = AudioSource == "mic_system" ? "mic_system" : "mic";
-        Language = "ru";
+        Language = Language == "en" ? "en" : "ru";
         if (Theme != "corp-blue" && Theme != "mono" && Theme != "sand" && Theme != "mint" && Theme != "lavender")
             Theme = "dark";
         StreamPassword = (StreamPassword ?? "").Trim();

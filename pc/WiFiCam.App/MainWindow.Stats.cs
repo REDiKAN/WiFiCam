@@ -51,7 +51,7 @@ public partial class MainWindow
 
         if (!active)
         {
-            const string idle = "Статистика появится при подключении";
+            string idle = Loc.T("Статистика появится при подключении");
             if (StatsText.Text != idle) StatsText.Text = idle;
             _statLastBytes = client?.VideoBytes ?? 0;
             _statBitrateMbps = 0;
@@ -83,11 +83,14 @@ public partial class MainWindow
 
         string codecName = _pipeline.Codec == "hevc" ? "H.265" : "H.264";
         string targetMbps = (_adaptiveTargetBitrate / 1_000_000.0).ToString("0.0", CultureInfo.InvariantCulture);
-        string stats =
-            $"FPS: {fps}  ·  Битрейт: {_statBitrateMbps.ToString("0.0", CultureInfo.InvariantCulture)} Мбит/с  ·  " +
-            $"Задержка: {latencyMs.ToString("0", CultureInfo.InvariantCulture)} мс  ·  " +
-            $"Потери: {loss.ToString("0", CultureInfo.InvariantCulture)}%  ·  " +
-            $"Цель: {targetMbps} Мбит/с ({codecName})";
+        string stats = Loc.F(
+            "FPS: {0}  ·  Битрейт: {1} Мбит/с  ·  Задержка: {2} мс  ·  Потери: {3}%  ·  Цель: {4} Мбит/с ({5})",
+            fps,
+            _statBitrateMbps.ToString("0.0", CultureInfo.InvariantCulture),
+            latencyMs.ToString("0", CultureInfo.InvariantCulture),
+            loss.ToString("0", CultureInfo.InvariantCulture),
+            targetMbps,
+            codecName);
         if (StatsText.Text != stats) StatsText.Text = stats;
 
         // --- адаптивный битрейт: раз в секунду, пока идёт трансляция ---

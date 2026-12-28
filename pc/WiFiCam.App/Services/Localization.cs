@@ -1,0 +1,434 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Media;
+
+namespace WiFiCam.Services;
+
+/// <summary>
+/// Локализация интерфейса (русский / английский). Статические строки XAML переводятся обходом
+/// логического/визуального дерева окон (оригинал запоминается), динамические строки в коде
+/// формируются через Loc.T / Loc.F. Язык хранится в AppSettings.Language ("ru" | "en").
+/// </summary>
+public static class Loc
+{
+    public const string LangRu = "ru";
+    public const string LangEn = "en";
+
+    public static string Current { get; private set; } = LangRu;
+    public static bool IsEnglish => Current == LangEn;
+
+    public static event Action? LanguageChanged;
+
+    public static string Normalize(string? language) => language == LangEn ? LangEn : LangRu;
+
+    /// <summary>Перевод строки (ключ — русский оригинал).</summary>
+    public static string T(string ru)
+    {
+        if (Current != LangEn || string.IsNullOrEmpty(ru)) return ru;
+        return En.TryGetValue(ru, out var en) ? en : ru;
+    }
+
+    /// <summary>Перевод шаблона с подстановкой аргументов (string.Format, InvariantCulture).</summary>
+    public static string F(string ruTemplate, params object?[] args)
+    {
+        string tpl = T(ruTemplate);
+        try { return string.Format(CultureInfo.InvariantCulture, tpl, args); }
+        catch { return tpl; }
+    }
+
+    /// <summary>Устанавливает язык и уведомляет окна/меню (без сохранения в настройки).</summary>
+    public static void SetLanguage(string? language)
+    {
+        string lang = Normalize(language);
+        if (lang == Current) return;
+        Current = lang;
+        try { LanguageChanged?.Invoke(); } catch { }
+    }
+
+    // ------------------------------------------------------------ перевод статического XAML
+
+    private static readonly ConditionalWeakTable<DependencyObject, Dictionary<string, string>> Originals = new();
+
+    /// <summary>Переводит статические строки в окне (TextBlock.Text, ContentControl.Content, ToolTip, Title).</summary>
+    public static void ApplyToWindow(Window window)
+    {
+        try { Walk(window, new HashSet<DependencyObject>()); } catch { }
+    }
+
+    private static void Walk(DependencyObject d, HashSet<DependencyObject> seen)
+    {
+        if (!seen.Add(d)) return;
+        try
+        {
+            if (d is TextBlock tb && !string.IsNullOrEmpty(tb.Text) && !IsGeneratedContentText(tb) &&
+                !BindingOperations.IsDataBound(tb, TextBlock.TextProperty))
+                tb.Text = TranslateProperty(d, "Text", tb.Text);
+            else if (d is ContentControl cc && d is not Window && cc.Content is string cs && cs.Length > 0)
+                cc.Content = TranslateProperty(d, "Content", cs);
+            if (d is FrameworkElement fe && fe.ToolTip is string tip && tip.Length > 0)
+                fe.ToolTip = TranslateProperty(d, "ToolTip", tip);
+            if (d is Window w && !string.IsNullOrEmpty(w.Title))
+                w.Title = TranslateProperty(d, "Title", w.Title);
+        }
+        catch { }
+
+        try
+        {
+            foreach (var child in LogicalTreeHelper.GetChildren(d))
+                if (child is DependencyObject cd) Walk(cd, seen);
+        }
+        catch { }
+
+        if (d is ItemsControl ic && ic.Items != null)
+        {
+            try
+            {
+                foreach (var item in ic.Items)
+                    if (item is DependencyObject id) Walk(id, seen);
+            }
+            catch { }
+        }
+
+        try
+        {
+            int count = VisualTreeHelper.GetChildrenCount(d);
+            for (int i = 0; i < count; i++) Walk(VisualTreeHelper.GetChild(d, i), seen);
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// TextBlock, сгенерированный ContentPresenter'ом для строкового Content (например, текст внутри Button/CheckBox).
+    /// Его нельзя переводить напрямую: локальное значение Text ломает обновление при смене Content — переводится сам Content.
+    /// </summary>
+    private static bool IsGeneratedContentText(TextBlock tb)
+    {
+        try
+        {
+            DependencyObject? parent = VisualTreeHelper.GetParent(tb);
+            if (parent is ContentPresenter cp && cp.TemplatedParent is ContentControl cc && cc.Content is string)
+                return true;
+        }
+        catch { }
+        return false;
+    }
+
+    private static string TranslateProperty(DependencyObject d, string prop, string current)
+    {
+        var table = Originals.GetOrCreateValue(d);
+        if (!table.TryGetValue(prop, out var original))
+        {
+            if (!En.ContainsKey(current)) return current;
+            table[prop] = current;
+            original = current;
+        }
+        if (Current == LangEn) return En.TryGetValue(original, out var en) ? en : original;
+        return original;
+    }
+
+    // ------------------------------------------------------------ словарь ru → en
+
+    private static readonly Dictionary<string, string> En = new()
+    {
+        // ---- Главное окно ----
+        ["WiFiCam"] = "WiFiCam",
+        ["Клик — фокус, двойной клик — сброс; колесо мыши — зум"] = "Click — focus, double-click — reset; mouse wheel — zoom",
+        ["Нет сигнала"] = "No signal",
+        ["Отключено"] = "Disconnected",
+        ["Шторка включена"] = "Shutter on",
+        ["Статистика появится при подключении"] = "Statistics will appear when connected",
+        ["Телефон как веб-камера для Discord"] = "Phone as a webcam for Discord",
+        ["ТЕЛЕФОН"] = "PHONE",
+        ["Поиск телефонов в сети…"] = "Searching for phones on the network…",
+        ["Подключиться"] = "Connect",
+        ["Отключиться"] = "Disconnect",
+        ["КАМЕРА И ЗЕРКАЛО"] = "CAMERA & MIRROR",
+        ["Основная"] = "Back",
+        ["Фронтальная"] = "Front",
+        ["Зеркало"] = "Mirror",
+        ["Горизонтальное отражение изображения"] = "Horizontal image flip",
+        ["Фонарик"] = "Torch",
+        ["Вспышка телефона (только основная камера)"] = "Phone flash (back camera only)",
+        ["Шторка"] = "Shutter",
+        ["Приватная шторка: чёрный кадр в виртуальную камеру (Ctrl+Alt+S)"] = "Privacy shutter: black frame to the virtual camera (Ctrl+Alt+S)",
+        ["Приватная шторка: чёрный кадр в виртуальную камеру ({0})"] = "Privacy shutter: black frame to the virtual camera ({0})",
+        ["Приватная шторка: чёрный кадр в виртуальную камеру"] = "Privacy shutter: black frame to the virtual camera",
+        ["горячая клавиша занята"] = "hotkey is busy",
+        ["Снимок в буфер"] = "Copy snapshot",
+        ["Скопировать текущий кадр в буфер обмена"] = "Copy the current frame to the clipboard",
+        ["Снимок в буфер обмена"] = "Copy snapshot to clipboard",
+        ["ПОВОРОТ И ОРИЕНТАЦИЯ"] = "ROTATION & ORIENTATION",
+        ["Портретный режим"] = "Portrait mode",
+        ["Вертикальное видео (90°/270°): вписывается в кадр 16:9 без искажений"] = "Vertical video (90°/270°): fitted into a 16:9 frame without distortion",
+        ["ЗУМ И ОБЪЕКТИВ"] = "ZOOM & LENS",
+        ["ФОКУС И ЭКСПОЗИЦИЯ"] = "FOCUS & EXPOSURE",
+        ["Экспозиция (EV)"] = "Exposure (EV)",
+        ["не поддерживается"] = "not supported",
+        ["Сброс фокуса"] = "Reset focus",
+        ["Клик по превью — фокус, двойной клик — сброс"] = "Click preview to focus, double-click to reset",
+        ["Настройки…"] = "Settings…",
+        ["Разрешение, кодек, оверлеи (время, имя, рамка, водяной знак, ч/б), трей, автозапуск"] = "Resolution, codec, overlays (clock, name, frame, watermark, B/W), tray, autostart, security, themes",
+        ["Виртуальная камера не зарегистрирована. Запустите от имени администратора C:\\WiFiCam\\scripts\\install.ps1 — после этого «WiFiCam Virtual Camera» появится в Discord."] = "Virtual camera is not registered. Run C:\\WiFiCam\\scripts\\install.ps1 as administrator — after that “WiFiCam Virtual Camera” will appear in Discord.",
+        ["В Discord: Настройки пользователя → Голос и видео → Камера → «WiFiCam Virtual Camera». Шторка: Ctrl+Alt+S."] = "In Discord: User Settings → Voice & Video → Camera → “WiFiCam Virtual Camera”. Shutter: Ctrl+Alt+S.",
+        ["Запись"] = "Record",
+        ["Стоп запись"] = "Stop recording",
+        ["Записать видео (с оверлеями) в MJPEG AVI: папка «Видео\\WiFiCam», 1280×720, 30 к/с"] = "Record video (with overlays) to MJPEG AVI: Videos\\WiFiCam folder, 1280×720, 30 fps",
+        ["Начать запись"] = "Start recording",
+        ["Остановить запись"] = "Stop recording",
+
+        // ---- Общие динамические строки главного окна ----
+        ["Найдено устройств: {0}"] = "Devices found: {0}",
+        ["телефон"] = "phone",
+        ["Подключение…"] = "Connecting…",
+        ["Подключение к «{0}»…"] = "Connecting to “{0}”…",
+        ["Пауза (экономия батареи)"] = "Paused (battery saver)",
+        ["Трансляция приостановлена настройками экономии батареи."] = "Streaming is paused by battery saver settings.",
+        ["{0} — трансляция приостановлена."] = "{0} — streaming paused.",
+        ["Трансляция"] = "Streaming",
+        ["основная"] = "back",
+        ["фронтальная"] = "front",
+        ["Камера: {0} · {1}×{2} · {3} к/с"] = "Camera: {0} · {1}×{2} · {3} fps",
+        [" · экономия батареи"] = " · battery saver",
+        [" · защищено (AES-256-GCM)"] = " · secured (AES-256-GCM)",
+        ["Подключено"] = "Connected",
+        ["Ожидание видеопотока…"] = "Waiting for video…",
+        ["Ошибка камеры на телефоне: {0}"] = "Phone camera error: {0}",
+        ["Переподключение…"] = "Reconnecting…",
+        ["Повторное подключение…"] = "Reconnecting…",
+        ["{0}. Повторное подключение…"] = "{0}. Reconnecting…",
+        ["Ожидание телефона"] = "Waiting for phone",
+        ["Телефон «{0}» не найден в сети. Запустите приложение WiFiCam на телефоне (тот же Wi-Fi)."] = "Phone “{0}” was not found on the network. Start WiFiCam on the phone (same Wi-Fi).",
+        ["Запустите приложение WiFiCam на телефоне в той же Wi-Fi сети — телефон появится в списке."] = "Start WiFiCam on the phone in the same Wi-Fi network — the phone will appear in the list.",
+        ["Выберите телефон из списка и нажмите «Подключиться»."] = "Select a phone from the list and click “Connect”.",
+        ["{0}×{1} · {2} к/с"] = "{0}×{1} · {2} fps",
+
+        // ---- Статистика ----
+        ["FPS: {0}  ·  Битрейт: {1} Мбит/с  ·  Задержка: {2} мс  ·  Потери: {3}%  ·  Цель: {4} Мбит/с ({5})"] = "FPS: {0}  ·  Bitrate: {1} Mbps  ·  Latency: {2} ms  ·  Loss: {3}%  ·  Target: {4} Mbps ({5})",
+
+        // ---- Снимок ----
+        ["Нет кадра"] = "No frame",
+        ["Скопировано ✓"] = "Copied ✓",
+        ["Буфер занят"] = "Clipboard busy",
+        ["Ошибка"] = "Error",
+
+        // ---- Трей ----
+        ["Открыть WiFiCam"] = "Open WiFiCam",
+        ["Выход"] = "Exit",
+        ["Приложение свёрнуто в трей и продолжает работать. Выход — через меню значка в трее."] = "The app is minimized to the tray and keeps running. Use the tray menu to exit.",
+        ["запись"] = "recording",
+        ["шторка"] = "shutter",
+        ["пауза"] = "paused",
+        ["Запись сохранена: {0}"] = "Recording saved: {0}",
+
+        // ---- Экономия батареи ----
+        ["лёгкий нагрев"] = "light heating",
+        ["умеренный нагрев"] = "moderate heating",
+        ["сильный перегрев"] = "severe overheating",
+        ["критический перегрев"] = "critical overheating",
+        ["аварийный перегрев"] = "emergency overheating",
+        ["отключение из-за перегрева"] = "thermal shutdown",
+        ["норма"] = "normal",
+        ["Низкий заряд: {0}% (порог {1}%)"] = "Low battery: {0}% (threshold {1}%)",
+        ["Перегрев: {0} °C (порог {1} °C)"] = "Overheating: {0} °C (threshold {1} °C)",
+        ["Перегрев: {0} °C, {1}"] = "Overheating: {0} °C, {1}",
+        ["Перегрев: {0}"] = "Overheating: {0}",
+        ["снижено качество (720p30 H.264, 2.5 Мбит/с)"] = "reduced quality (720p30 H.264, 2.5 Mbps)",
+        ["трансляция приостановлена"] = "streaming paused",
+        ["только предупреждение"] = "warning only",
+        ["обычный"] = "normal",
+
+        // ---- Безопасность / звук в главном окне ----
+        ["Нет подключения."] = "Not connected.",
+        ["Текущее соединение защищено: AES-256-GCM."] = "Current connection is secured: AES-256-GCM.",
+        ["Текущее соединение не защищено — поток передаётся открыто."] = "Current connection is not secured — the stream is sent in plaintext.",
+
+        // ---- Обновления ----
+        ["Проверка обновлений…"] = "Checking for updates…",
+        ["Автообновление выключено"] = "Auto-update is off",
+        ["Доступна новая версия {0}"] = "New version available: {0}",
+        ["У вас последняя версия ({0})"] = "You have the latest version ({0})",
+        ["Не удалось определить версию последнего релиза"] = "Could not determine the latest release version",
+        ["Не удалось проверить обновления: {0}"] = "Could not check for updates: {0}",
+
+        // ---- Темы ----
+        ["Стандартная тёмная"] = "Standard Dark",
+        ["Текущая тема WiFiCam — тёмный графит и синий акцент"] = "The classic WiFiCam theme — dark graphite with a blue accent",
+        ["Корпоративный синий"] = "Corporate Blue",
+        ["Глубокий тёмно-синий с ярким деловым акцентом"] = "Deep navy blue with a vivid business accent",
+        ["Чистый монохром"] = "Pure Monochrome",
+        ["Контрастный чёрно-белый интерфейс без цвета"] = "High-contrast black-and-white interface without color",
+        ["Тёплый песочный"] = "Warm Sand",
+        ["Светлая тема: кремовый песок, тёплый коричневый и янтарный акцент"] = "Light theme: creamy sand, warm brown and an amber accent",
+        ["Свежий мятно-бирюзовый"] = "Fresh Mint & Teal",
+        ["Светлая тема: прохладная мята и бирюзовый акцент"] = "Light theme: cool mint with a teal accent",
+        ["Лавандовый пастельный"] = "Pastel Lavender",
+        ["Светлая тема: пастельная лаванда и фиолетовый акцент"] = "Light theme: pastel lavender with a violet accent",
+
+        // ---- Настройки: статические строки XAML ----
+        ["Настройки — WiFiCam"] = "Settings — WiFiCam",
+        ["Общие"] = "General",
+        ["Оверлеи"] = "Overlays",
+        ["Экономия батареи"] = "Battery saver",
+        ["Звук"] = "Sound",
+        ["Обновления"] = "Updates",
+        ["Локализация"] = "Language",
+        ["Темы"] = "Themes",
+        ["Закрыть"] = "Close",
+        ["ИЗОБРАЖЕНИЕ И СЕТЬ"] = "VIDEO & NETWORK",
+        ["Разрешение"] = "Resolution",
+        ["1920×1080, 30 к/с"] = "1920×1080, 30 fps",
+        ["1280×720, 30 к/с"] = "1280×720, 30 fps",
+        ["1280×720, 60 к/с"] = "1280×720, 60 fps",
+        ["Кодек"] = "Codec",
+        ["Совместимость со всеми устройствами"] = "Compatible with all devices",
+        ["Меньше трафика при том же качестве (если телефон поддерживает)"] = "Less traffic at the same quality (if the phone supports it)",
+        ["Адаптивный битрейт под Wi-Fi (авто-снижение при просадке)"] = "Adaptive bitrate for Wi-Fi (auto-reduce on drops)",
+        ["Смена разрешения/кодека применяется с переподключением к телефону."] = "Changing resolution/codec reconnects to the phone.",
+        ["БЕЗОПАСНОСТЬ СОЕДИНЕНИЯ"] = "CONNECTION SECURITY",
+        ["Требовать пароль и шифровать поток (AES-256-GCM)"] = "Require password and encrypt the stream (AES-256-GCM)",
+        ["Пароль для подключения (должен совпадать с паролем в приложении WiFiCam на телефоне)"] = "Connection password (must match the password in the WiFiCam app on the phone)",
+        ["Показать"] = "Show",
+        ["КАМЕРА И ЗЕРКАЛО"] = "CAMERA & MIRROR",
+        ["Камера при запуске"] = "Camera at startup",
+        ["Зеркало по умолчанию (при переключении камеры)"] = "Default mirror (when switching camera)",
+        ["ПРИЛОЖЕНИЕ"] = "APPLICATION",
+        ["Сворачивать в трей при закрытии окна"] = "Minimize to tray when closing the window",
+        ["Автозапуск с Windows (свёрнутым в трей)"] = "Start with Windows (minimized to tray)",
+        ["Полный выход из приложения — «Выход» в меню значка в трее. Шторка: Ctrl+Alt+S (работает и когда окно свёрнуто). Снимок в буфер и переключение шторки также доступны из меню трея."] = "To fully exit the app, use “Exit” in the tray menu. Shutter: Ctrl+Alt+S (also works when the window is minimized). Copy snapshot and shutter toggle are also available from the tray menu.",
+        ["ВРЕМЯ И ДАТА (С КОМПЬЮТЕРА)"] = "TIME & DATE (FROM PC)",
+        ["Выкл"] = "Off",
+        ["Только время"] = "Time only",
+        ["Только дата"] = "Date only",
+        ["Дата и время"] = "Date and time",
+        ["ИМЯ, ФАМИЛИЯ, ДОЛЖНОСТЬ"] = "NAME, SURNAME, TITLE",
+        ["Имя"] = "Name",
+        ["Фамилия"] = "Surname",
+        ["Должность"] = "Title",
+        ["Положение блока (X/Y, % кадра)"] = "Block position (X/Y, % of frame)",
+        ["РАМКА"] = "FRAME",
+        ["Нет"] = "None",
+        ["Тонкая линия"] = "Thin line",
+        ["Двойная линия"] = "Double line",
+        ["Уголки"] = "Corners",
+        ["Своя рамка (PNG)…"] = "Custom frame (PNG)…",
+        ["Выбрать PNG…"] = "Choose PNG…",
+        ["файл не выбран"] = "no file selected",
+        ["Своя рамка — PNG с прозрачностью, растягивается на весь кадр."] = "Custom frame — a PNG with transparency, stretched to the whole frame.",
+        ["ВОДЯНОЙ ЗНАК"] = "WATERMARK",
+        ["Картинка (PNG)"] = "Image (PNG)",
+        ["Ширина"] = "Width",
+        ["Надпись"] = "Text",
+        ["ЧЁРНО-БЕЛОЕ ИЗОБРАЖЕНИЕ"] = "BLACK & WHITE",
+        ["Ч/Б — чёрно-белое изображение"] = "B/W — black-and-white image",
+        ["Предпросмотр — как в виртуальной камере (Discord)"] = "Preview — same as the virtual camera (Discord)",
+        ["Оверлеи рисуются на ПК поверх кадра и попадают в превью, виртуальную камеру и снимок. Изменения применяются сразу; при включённой шторке оверлеи не показываются."] = "Overlays are drawn on the PC on top of the frame and appear in the preview, virtual camera and snapshots. Changes apply immediately; overlays are hidden while the shutter is on.",
+        ["Координаты X/Y — положение элемента в процентах от ширины/высоты кадра (0% — левый/верхний край)."] = "X/Y coordinates — element position as a percentage of frame width/height (0% — left/top edge).",
+        ["ЭКОНОМИЯ БАТАРЕИ И ЗАЩИТА ОТ ПЕРЕГРЕВА"] = "BATTERY SAVER & OVERHEAT PROTECTION",
+        ["Реагировать на низкий заряд и перегрев телефона"] = "React to low phone battery and overheating",
+        ["Телефон сообщает заряд, зарядку, температуру батареи и тепловой статус Android (нужна версия приложения на телефоне 1.4.0). Действия выполняются на ПК автоматически; когда заряд и температура восстановятся, обычный режим вернётся сам."] = "The phone reports its battery level, charging state, battery temperature and Android thermal status (phone app 1.4.0 or newer is required). Actions are applied on the PC automatically; the normal mode returns once the battery and temperature recover.",
+        ["НИЗКИЙ ЗАРЯД БАТАРЕИ"] = "LOW BATTERY",
+        ["Порог"] = "Threshold",
+        ["Действие при низком заряде"] = "Action on low battery",
+        ["Только предупредить (показать предупреждение в окне)"] = "Warn only (show a warning in the window)",
+        ["Снизить качество: 720p30, H.264, 2.5 Мбит/с"] = "Reduce quality: 720p30, H.264, 2.5 Mbps",
+        ["Приостановить трансляцию (камера и микрофон выключаются)"] = "Pause streaming (camera and microphone are turned off)",
+        ["Не экономить, пока телефон заряжается"] = "Do not save battery while the phone is charging",
+        ["ПЕРЕГРЕВ ТЕЛЕФОНА"] = "PHONE OVERHEATING",
+        ["Действие при перегреве"] = "Action on overheating",
+        ["Перегрев определяется по температуре батареи выше порога или по тепловому статусу Android «сильный перегрев» и выше. «Снизить качество» переподключает поток в 720p30 H.264 (2.5 Мбит/с) с возвратом к вашим настройкам после восстановления. «Приостановить» выключает камеру и микрофон на телефоне (команда set_paused), соединение сохраняется."] = "Overheating is detected when the battery temperature exceeds the threshold or the Android thermal status is “severe” or higher. “Reduce quality” reconnects at 720p30 H.264 (2.5 Mbps) and restores your settings afterwards. “Pause” turns off the phone camera and microphone (set_paused command) while keeping the connection.",
+        ["СОСТОЯНИЕ ТЕЛЕФОНА СЕЙЧАС"] = "PHONE STATUS NOW",
+        ["Нет данных: телефон не подключён."] = "No data: phone is not connected.",
+        ["ВИРТУАЛЬНЫЙ МИКРОФОН «WiFiCam Virtual Microphone»"] = "VIRTUAL MICROPHONE “WiFiCam Virtual Microphone”",
+        ["Звук с микрофона телефона кодируется в AAC-LC (48 кГц, моно, 64 кбит/с), идёт по тому же TCP-соединению и отдаётся на ПК как аудио-устройство DirectShow «WiFiCam Virtual Microphone». Оно доступно DirectShow-приложениям (ffmpeg и др.)."] = "Phone microphone audio is encoded as AAC-LC (48 kHz, mono, 64 kbps), sent over the same TCP connection and exposed on the PC as the DirectShow audio device “WiFiCam Virtual Microphone”. It is available to DirectShow applications (ffmpeg, etc.).",
+        ["Передавать звук с телефона"] = "Send phone audio",
+        ["Источник звука"] = "Audio source",
+        ["Микрофон телефона"] = "Phone microphone",
+        ["Микрофон + системный звук телефона (Android 10+, нужно разрешение на телефоне)"] = "Phone microphone + system audio (Android 10+, permission required on the phone)",
+        ["Mute — выключить микрофон"] = "Mute — turn off microphone",
+        ["−∞ дБ"] = "−∞ dB",
+        ["ГДЕ ВЫБРАТЬ МИКРОФОН"] = "WHERE TO SELECT THE MICROPHONE",
+        ["DirectShow-приложения (ffmpeg, OBS через DirectShow-источник и др.) видят «WiFiCam Virtual Microphone». Discord и браузеры на Chromium перечисляют только системные микрофоны Windows (WASAPI), поэтому в списке микрофонов Discord это устройство не появится без отдельного виртуального аудиодрайвера (например, VB-CABLE). Видео в Discord работает как обычно — через «WiFiCam Virtual Camera»."] = "DirectShow applications (ffmpeg, OBS via a DirectShow source, etc.) see “WiFiCam Virtual Microphone”. Discord and Chromium-based browsers list only Windows system microphones (WASAPI), so this device will not appear in Discord's microphone list without a separate virtual audio driver (for example, VB-CABLE). Video in Discord works as usual via “WiFiCam Virtual Camera”.",
+        ["Mute выключает микрофон на телефоне (экономия батареи) и мгновенно замолкает виртуальный микрофон на ПК. Источник «микрофон + системный звук» требует на телефоне разрешения Android на захват звука; без разрешения используется только микрофон."] = "Mute turns off the phone microphone (saving battery) and instantly silences the virtual microphone on the PC. The “microphone + system audio” source requires Android audio-capture permission on the phone; without it only the microphone is used.",
+        ["ОБНОВЛЕНИЯ"] = "UPDATES",
+        ["Автообновление — автоматически проверять новые версии при запуске"] = "Auto-update — check for new versions at startup",
+        ["Версия программы"] = "Program version",
+        ["Проверить обновления"] = "Check for updates",
+        ["Открыть релиз на GitHub →"] = "Open the release on GitHub →",
+        ["Исходный код, релизы и история изменений. Автообновление проверяет последний релиз на GitHub и сообщает о новой версии; скачивание и установка выполняются из релиза (ZIP для Windows, APK для Android)."] = "Source code, releases and changelog. Auto-update checks the latest GitHub release and notifies you about a new version; downloading and installation are done from the release (ZIP for Windows, APK for Android).",
+        ["ЯЗЫК ИНТЕРФЕЙСА"] = "INTERFACE LANGUAGE",
+        ["Язык"] = "Language",
+        ["Сейчас доступен только русский язык. Выбор языка сохраняется в настройках; другие языки можно добавить позже."] = "Choose the interface language (Russian / English). The selection is saved in settings and applies immediately to open windows.",
+        ["Выберите язык интерфейса (русский / английский). Выбор сохраняется в настройках и применяется сразу ко всем открытым окнам."] = "Choose the interface language (Russian / English). The selection is saved in settings and applies immediately to all open windows.",
+        ["ТЕМА ОФОРМЛЕНИЯ"] = "APPEARANCE THEME",
+        ["Выберите цветовую схему интерфейса. Тема применяется сразу ко всем окнам и сохраняется в настройках."] = "Choose a color scheme. The theme applies immediately to all windows and is saved in settings.",
+
+        // ---- Настройки: динамические строки ----
+        ["Поток видео, звука и команды шифруются (AES-256-GCM), подключение без пароля отклоняется телефоном. Изменения применяются при следующем подключении."] = "Video, audio and commands are encrypted (AES-256-GCM); the phone rejects connections without the password. Changes apply on the next connection.",
+        ["Шифрование выключено — поток передаётся открыто. Пароль сохранён для следующего включения."] = "Encryption is off — the stream is sent in plaintext. The password is kept for the next time you enable it.",
+        ["Шифрование выключено. Для общих Wi-Fi сетей задайте пароль (не короче 4 символов), включите защиту и укажите тот же пароль в приложении WiFiCam на телефоне."] = "Encryption is off. For shared Wi-Fi networks, set a password (at least 4 characters), enable protection and enter the same password in the WiFiCam app on the phone.",
+        ["Для включения шифрования задайте пароль не короче 4 символов."] = "To enable encryption, set a password of at least 4 characters.",
+        ["Выберите PNG-рамку (с прозрачностью)"] = "Choose a PNG frame (with transparency)",
+        ["Выберите PNG для водяного знака"] = "Choose a PNG watermark",
+        ["PNG изображения (*.png)|*.png"] = "PNG images (*.png)|*.png",
+        ["Телефон не присылает данные о питании (нужна версия приложения на телефоне 1.4.0)."] = "The phone does not report power data (phone app 1.4.0 or newer is required).",
+        ["Экономия батареи выключена."] = "Battery saver is disabled.",
+        ["Заряд: {0}%"] = "Battery: {0}%",
+        ["Заряд: —"] = "Battery: —",
+        ["на зарядке"] = "charging",
+        ["не заряжается"] = "not charging",
+        ["Температура батареи: {0:0.0} °C"] = "Battery temperature: {0:0.0} °C",
+        ["Температура: —"] = "Temperature: —",
+        ["Тепловой статус: {0}"] = "Thermal status: {0}",
+        ["Режим: {0}."] = "Mode: {0}.",
+        ["Причина: {0}."] = "Reason: {0}.",
+        ["Порог сработал: действует правило из настроек выше."] = "Threshold triggered: the rule configured above is active.",
+        ["Mute"] = "Mute",
+        ["{0:0.0} дБ"] = "{0:0.0} dB",
+        ["Передача звука выключена: телефон не присылает звук, виртуальный микрофон отдаёт тишину."] = "Audio transfer is off: the phone sends no audio, the virtual microphone outputs silence.",
+        ["Mute включён: микрофон на телефоне выключен, виртуальный микрофон на ПК молчит."] = "Mute is on: the phone microphone is off and the virtual microphone on the PC is silent.",
+        ["Телефон не подключён."] = "Phone is not connected.",
+        ["микрофон + системный звук"] = "microphone + system audio",
+        ["микрофон"] = "microphone",
+        ["Телефон передаёт звук ({0}). {1}"] = "The phone is sending audio ({0}). {1}",
+        ["AAC-декодер работает, PCM идёт в виртуальный микрофон."] = "AAC decoder is running, PCM goes to the virtual microphone.",
+        ["Ожидание AUDIO_CONFIG…"] = "Waiting for AUDIO_CONFIG…",
+        ["Телефон не может передавать звук: на телефоне нет разрешения на микрофон или установлена старая версия WiFiCam (нужна 1.4.0)."] = "The phone cannot send audio: microphone permission is missing or an old WiFiCam version is installed on the phone (1.4.0+ is required).",
+        ["Ожидание звука от телефона…"] = "Waiting for audio from the phone…",
+        ["Телефон: {0}."] = "Phone: {0}.",
+        ["Запрошенный источник пока недоступен — используется то, что указано в статусе телефона."] = "The requested source is not available yet — using the one reported by the phone.",
+        ["Виртуальный микрофон зарегистрирован в системе: DirectShow-устройство «WiFiCam Virtual Microphone» (видно ffmpeg и DirectShow-приложениям)."] = "Virtual microphone is registered: DirectShow device “WiFiCam Virtual Microphone” (visible to ffmpeg and DirectShow applications).",
+        ["Виртуальный микрофон не зарегистрирован в системе. Запустите install.cmd из релизного архива (или regsvr32 WiFiCamVirtualMic.dll от администратора)."] = "Virtual microphone is not registered. Run install.cmd from the release archive (or regsvr32 WiFiCamVirtualMic.dll as administrator).",
+        ["Не удалось открыть ссылку: {0}"] = "Could not open the link: {0}",
+        ["✓ Выбрана"] = "✓ Selected",
+        ["Нажмите, чтобы применить"] = "Click to apply",
+
+        // ---- Ошибки и статусы StreamClient ----
+        ["телефон не отвечает"] = "phone is not responding",
+        ["Для шифрования задайте пароль не короче 4 символов"] = "Set a password of at least 4 characters to enable encryption",
+        ["Телефон отклонил подключение"] = "Phone rejected the connection",
+        ["Телефон не поддерживает шифрование потока (нужна версия WiFiCam 1.6.0 на телефоне)"] = "The phone does not support stream encryption (WiFiCam 1.6.0 or newer is required on the phone)",
+        ["Некорректный ответ телефона при установке шифрования"] = "Invalid phone response during encryption setup",
+        ["Неверный пароль: телефон не подтвердил ключ шифрования"] = "Wrong password: the phone did not confirm the encryption key",
+        ["Телефон закрыл соединение при установке шифрования: проверьте пароль и что на телефоне WiFiCam 1.6.0 с заданным паролем."] = "The phone closed the connection during encryption setup: check the password and that WiFiCam 1.6.0 with a configured password is running on the phone.",
+        ["Не удалось установить защищённое соединение (таймаут или обрыв): {0}"] = "Could not establish a secure connection (timeout or disconnect): {0}",
+        ["Ошибка установки защищённого соединения: {0}"] = "Secure connection setup error: {0}",
+        ["Нет потока"] = "No stream",
+        ["Нет соединения"] = "Not connected",
+        ["Некорректный размер пакета"] = "Invalid packet size",
+        ["Ошибка отправки команды: {0}"] = "Failed to send command: {0}",
+        ["Соединение закрыто"] = "Connection closed",
+        ["Ошибка на телефоне"] = "Phone error",
+        ["Телефон закрыл соединение"] = "Phone closed the connection",
+        ["Обрыв связи: {0}"] = "Connection lost: {0}",
+        ["Ошибка расшифровки потока (неверный пароль или повреждённые данные)"] = "Stream decryption error (wrong password or corrupted data)",
+        ["Требуется пароль для подключения"] = "Password is required to connect",
+        ["На телефоне не задан пароль доступа — задайте пароль в приложении WiFiCam"] = "No access password is set on the phone — set it in the WiFiCam app",
+        ["Неверный пароль для подключения"] = "Wrong connection password",
+        ["Ошибка установки шифрования"] = "Encryption setup error",
+        ["Ожидался ответ аутентификации"] = "Authentication response expected",
+        ["Некорректные параметры шифрования"] = "Invalid encryption parameters",
+    };
+}

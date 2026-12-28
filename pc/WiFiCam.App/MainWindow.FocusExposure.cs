@@ -12,7 +12,7 @@ namespace WiFiCam;
 // Тап-фокус, сброс фокуса и компенсация экспозиции (карточка «ФОКУС И ЭКСПОЗИЦИЯ» + клики по превью).
 public partial class MainWindow
 {
-    private const string ExposureUnsupportedText = "не поддерживается";
+    private static string ExposureUnsupportedText => Loc.T("не поддерживается");
     private const double DefaultExposureStep = 0.1;
 
     private static Brush ExposureValueBrush => ThemeManager.Brush("TextButtonBrush");

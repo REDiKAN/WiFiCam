@@ -1,7 +1,7 @@
 ﻿# Собирает релизные артефакты в dist\release:
 #   WiFiCam-<Version>-win-x64.zip  — ПК-приложение (self-contained, не требует установленного .NET) + установщик
 #   WiFiCam-<Version>-android.apk  — подписанный release APK (нужен android\keystore.properties)
-param([string]$Version = '1.6.0')
+param([string]$Version = '1.7.0')
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot

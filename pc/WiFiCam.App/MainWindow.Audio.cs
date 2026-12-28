@@ -81,10 +81,10 @@ public partial class MainWindow
     {
         get
         {
-            if (_client == null || !_connected) return "Нет подключения.";
+            if (_client == null || !_connected) return Loc.T("Нет подключения.");
             return _client.Encrypted
-                ? "Текущее соединение защищено: AES-256-GCM."
-                : "Текущее соединение не защищено — поток передаётся открыто.";
+                ? Loc.T("Текущее соединение защищено: AES-256-GCM.")
+                : Loc.T("Текущее соединение не защищено — поток передаётся открыто.");
         }
     }
 

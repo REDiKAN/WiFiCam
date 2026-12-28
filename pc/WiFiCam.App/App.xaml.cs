@@ -10,6 +10,7 @@ public partial class App : Application
         try
         {
             var settings = new SettingsService().Load();
+            Loc.SetLanguage(settings.Language);
             ThemeManager.Apply(settings.Theme);
         }
         catch

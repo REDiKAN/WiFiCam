@@ -86,13 +86,13 @@ public partial class MainWindow
 
     internal static string ThermalRu(string? thermal) => thermal switch
     {
-        "light" => "лёгкий нагрев",
-        "moderate" => "умеренный нагрев",
-        "severe" => "сильный перегрев",
-        "critical" => "критический перегрев",
-        "emergency" => "аварийный перегрев",
-        "shutdown" => "отключение из-за перегрева",
-        _ => "норма"
+        "light" => Loc.T("лёгкий нагрев"),
+        "moderate" => Loc.T("умеренный нагрев"),
+        "severe" => Loc.T("сильный перегрев"),
+        "critical" => Loc.T("критический перегрев"),
+        "emergency" => Loc.T("аварийный перегрев"),
+        "shutdown" => Loc.T("отключение из-за перегрева"),
+        _ => Loc.T("норма")
     };
 
     /// <summary>Пересчитывает условия низкого заряда/перегрева и применяет выбранные действия.</summary>
@@ -148,18 +148,19 @@ public partial class MainWindow
         if (_powerLowActive)
         {
             string a = _settings.LowBatteryAction;
-            reasons.Add($"Низкий заряд: {_phoneBattery}% (порог {_settings.LowBatteryPercent}%)");
+            reasons.Add(Loc.F("Низкий заряд: {0}% (порог {1}%)", _phoneBattery, _settings.LowBatteryPercent));
             action = MergeAction(action, a);
         }
         if (_powerHotActive)
         {
             string a = _settings.OverheatAction;
+            string tempText = temp?.ToString("0.0", CultureInfo.InvariantCulture) ?? "";
             if (temp != null && temp >= _settings.OverheatTempC)
-                reasons.Add($"Перегрев: {temp.Value.ToString("0.0", CultureInfo.InvariantCulture)} °C (порог {_settings.OverheatTempC} °C)");
+                reasons.Add(Loc.F("Перегрев: {0} °C (порог {1} °C)", tempText, _settings.OverheatTempC));
             else if (temp != null)
-                reasons.Add($"Перегрев: {temp.Value.ToString("0.0", CultureInfo.InvariantCulture)} °C, {ThermalRu(_phoneThermal)}");
+                reasons.Add(Loc.F("Перегрев: {0} °C, {1}", tempText, ThermalRu(_phoneThermal)));
             else
-                reasons.Add($"Перегрев: {ThermalRu(_phoneThermal)}");
+                reasons.Add(Loc.F("Перегрев: {0}", ThermalRu(_phoneThermal)));
             action = MergeAction(action, a);
         }
 
@@ -293,9 +294,9 @@ public partial class MainWindow
                      _client != null && _connected;
         string mode = _powerMode switch
         {
-            PowerMode.Reduced => "снижено качество (720p30 H.264, 2.5 Мбит/с)",
-            PowerMode.Paused => "трансляция приостановлена",
-            _ => _powerNotice != null ? "только предупреждение" : "обычный"
+            PowerMode.Reduced => Loc.T("снижено качество (720p30 H.264, 2.5 Мбит/с)"),
+            PowerMode.Paused => Loc.T("трансляция приостановлена"),
+            _ => _powerNotice != null ? Loc.T("только предупреждение") : Loc.T("обычный")
         };
         return new MonitorInfo(
             _phoneBattery, _phoneCharging, _phoneBatteryTemp, _phoneThermal,

@@ -62,7 +62,10 @@ public partial class MainWindow : Window
     {
         _settings = _settingsService.Load();
         ThemeManager.Apply(_settings.Theme);
+        Loc.SetLanguage(_settings.Language);
         InitializeComponent();
+        Loc.ApplyToWindow(this);
+        Loc.LanguageChanged += OnLanguageChanged;
         SourceInitialized += (_, _) => ThemeManager.ApplyTitleBar(this);
 
         _selectedCamera = _settings.DefaultCamera;
@@ -99,6 +102,7 @@ public partial class MainWindow : Window
         BtnMirror.IsChecked = _pipeline.Mirror;
         Housekeeping();
         if (_settings.AutoUpdate) _ = CheckUpdatesAsync();
+        else SetUpdateState("off");
 
         Closing += MainWindow_Closing;
     }
@@ -163,6 +167,7 @@ public partial class MainWindow : Window
         RefreshStatus();
         UpdateButtons();
         UpdateStatsUi();
+        UpdateRecordingUi();
     }
 
     private void SyncPhones()
@@ -198,8 +203,8 @@ public partial class MainWindow : Window
         }
 
         PhonesHintText.Text = _phones.Count == 0
-            ? "Поиск телефонов в сети…"
-            : $"Найдено устройств: {_phones.Count}";
+            ? Loc.T("Поиск телефонов в сети…")
+            : Loc.F("Найдено устройств: {0}", _phones.Count);
 
         if (_wantConnected)
         {
@@ -406,6 +411,7 @@ public partial class MainWindow : Window
         _lastRenderedFrameId = -1;
         client.Stop();
         ResetTorchState();
+        StopRecordingQuietly();
 
         RefreshStatus();
         UpdateButtons();
@@ -450,63 +456,63 @@ public partial class MainWindow : Window
         if (_wantConnected)
         {
             bool targetPresent = _phones.Any(p => p.Id == _targetId);
-            string name = string.IsNullOrWhiteSpace(_targetName) ? "телефон" : _targetName!;
+            string name = string.IsNullOrWhiteSpace(_targetName) ? Loc.T("телефон") : _targetName!;
 
             if (_connecting)
             {
-                overlay = "Подключение…";
+                overlay = Loc.T("Подключение…");
                 dot = DotYellow;
-                detail = $"Подключение к «{name}»…";
+                detail = Loc.F("Подключение к «{0}»…", name);
             }
             else if (_connected && (_powerMode == PowerMode.Paused || _pausedByPhone))
             {
-                overlay = "Пауза (экономия батареи)";
+                overlay = Loc.T("Пауза (экономия батареи)");
                 dot = DotYellow;
                 detail = string.IsNullOrEmpty(_powerNotice)
-                    ? "Трансляция приостановлена настройками экономии батареи."
-                    : $"{_powerNotice} — трансляция приостановлена.";
+                    ? Loc.T("Трансляция приостановлена настройками экономии батареи.")
+                    : Loc.F("{0} — трансляция приостановлена.", _powerNotice);
                 noticeInDetail = true;
             }
             else if (_connected && _streaming)
             {
-                overlay = "Трансляция";
+                overlay = Loc.T("Трансляция");
                 dot = DotGreen;
-                string cam = _activeCamera == "back" ? "основная" : "фронтальная";
-                detail = $"Камера: {cam} · {_pipeline.Width}×{_pipeline.Height} · {_pipeline.Fps} к/с";
-                if (_powerMode == PowerMode.Reduced) detail += " · экономия батареи";
-                if (_client?.Encrypted == true) detail += " · защищено (AES-256-GCM)";
+                string cam = _activeCamera == "back" ? Loc.T("основная") : Loc.T("фронтальная");
+                detail = Loc.F("Камера: {0} · {1}×{2} · {3} к/с", cam, _pipeline.Width, _pipeline.Height, _pipeline.Fps);
+                if (_powerMode == PowerMode.Reduced) detail += Loc.T(" · экономия батареи");
+                if (_client?.Encrypted == true) detail += Loc.T(" · защищено (AES-256-GCM)");
             }
             else if (_connected)
             {
-                overlay = "Подключено";
+                overlay = Loc.T("Подключено");
                 dot = DotYellow;
                 detail = string.IsNullOrEmpty(_lastError)
-                    ? "Ожидание видеопотока…"
-                    : $"Ошибка камеры на телефоне: {_lastError}";
-                if (_client?.Encrypted == true) detail += " · защищено (AES-256-GCM)";
+                    ? Loc.T("Ожидание видеопотока…")
+                    : Loc.F("Ошибка камеры на телефоне: {0}", _lastError);
+                if (_client?.Encrypted == true) detail += Loc.T(" · защищено (AES-256-GCM)");
             }
             else if (targetPresent)
             {
-                overlay = "Переподключение…";
+                overlay = Loc.T("Переподключение…");
                 dot = DotYellow;
                 detail = string.IsNullOrEmpty(_lastError)
-                    ? "Повторное подключение…"
-                    : $"{_lastError}. Повторное подключение…";
+                    ? Loc.T("Повторное подключение…")
+                    : Loc.F("{0}. Повторное подключение…", _lastError);
             }
             else
             {
-                overlay = "Ожидание телефона";
+                overlay = Loc.T("Ожидание телефона");
                 dot = DotYellow;
-                detail = $"Телефон «{name}» не найден в сети. Запустите приложение WiFiCam на телефоне (тот же Wi-Fi).";
+                detail = Loc.F("Телефон «{0}» не найден в сети. Запустите приложение WiFiCam на телефоне (тот же Wi-Fi).", name);
             }
         }
         else
         {
-            overlay = "Отключено";
+            overlay = Loc.T("Отключено");
             dot = DotGray;
             detail = _phones.Count == 0
-                ? "Запустите приложение WiFiCam на телефоне в той же Wi-Fi сети — телефон появится в списке."
-                : "Выберите телефон из списка и нажмите «Подключиться».";
+                ? Loc.T("Запустите приложение WiFiCam на телефоне в той же Wi-Fi сети — телефон появится в списке.")
+                : Loc.T("Выберите телефон из списка и нажмите «Подключиться».");
         }
 
         if (!noticeInDetail && !string.IsNullOrEmpty(_powerNotice))
@@ -517,16 +523,35 @@ public partial class MainWindow : Window
         if (!ReferenceEquals(StatusDot.Fill, dot)) StatusDot.Fill = dot;
 
         string info = _connected && _pipeline.HasFrame
-            ? $"{_pipeline.Width}×{_pipeline.Height} · {_pipeline.Fps} к/с"
+            ? Loc.F("{0}×{1} · {2} к/с", _pipeline.Width, _pipeline.Height, _pipeline.Fps)
             : "—";
         if (StreamInfoText.Text != info) StreamInfoText.Text = info;
 
         UpdateZoomUi();
     }
 
+    private void OnLanguageChanged()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            Loc.ApplyToWindow(this);
+            RebuildTrayMenu();
+            RefreshStatus();
+            UpdateButtons();
+            UpdateStatsUi();
+            UpdateRecordingUi();
+            UpdateShutterUi();
+            RefreshUpdateStatusText();
+            if (!_exposureSupported)
+            {
+                try { SetExposureUnsupported(); } catch { }
+            }
+        });
+    }
+
     private void UpdateButtons()
     {
-        string content = _wantConnected ? "Отключиться" : "Подключиться";
+        string content = _wantConnected ? Loc.T("Отключиться") : Loc.T("Подключиться");
         if (!Equals(ConnectBtn.Content, content)) ConnectBtn.Content = content;
         bool canClick = _wantConnected || PhonesList.SelectedItem is PhoneDevice;
         if (ConnectBtn.IsEnabled != canClick) ConnectBtn.IsEnabled = canClick;
@@ -686,6 +711,7 @@ public partial class MainWindow : Window
             _lastError = null;
             ResetPowerState();
             ResetFocusExposure();
+            StopRecordingQuietly();
             _pipeline.Clear();
             _lastRenderedFrameId = -1;
             Housekeeping();
@@ -756,6 +782,8 @@ public partial class MainWindow : Window
         try { _timer.Stop(); } catch { }
         try { _discovery.Dispose(); } catch { }
         CloseClientQuietly();
+        StopRecordingQuietly();
+        try { _recorder.Dispose(); } catch { }
         UninitShutter();
         try { _pipeline.Dispose(); } catch { }
         try { _audio.Dispose(); } catch { }

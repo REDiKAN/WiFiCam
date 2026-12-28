@@ -42,8 +42,10 @@ public partial class SettingsWindow : Window
         _previewBitmap = new WriteableBitmap(PreviewW, PreviewH, 96, 96, PixelFormats.Bgra32, null);
         PreviewImage.Source = _previewBitmap;
 
+        Loc.ApplyToWindow(this);
         _main.UpdateStateChanged += OnUpdateStateChanged;
         ThemeManager.ThemeChanged += OnThemeChanged;
+        Loc.LanguageChanged += OnLanguageChanged;
         SourceInitialized += (_, _) => ThemeManager.ApplyTitleBar(this);
 
         LoadGeneralFromSettings();
@@ -71,6 +73,7 @@ public partial class SettingsWindow : Window
             _statusTimer.Stop();
             _main.UpdateStateChanged -= OnUpdateStateChanged;
             ThemeManager.ThemeChanged -= OnThemeChanged;
+            Loc.LanguageChanged -= OnLanguageChanged;
         };
     }
 
@@ -200,11 +203,11 @@ public partial class SettingsWindow : Window
     private void UpdateSecurityHint(bool encrypt, int pwdLen)
     {
         if (encrypt)
-            SecurityHintText.Text = "Поток видео, звука и команды шифруются (AES-256-GCM), подключение без пароля отклоняется телефоном. Изменения применяются при следующем подключении.";
+            SecurityHintText.Text = Loc.T("Поток видео, звука и команды шифруются (AES-256-GCM), подключение без пароля отклоняется телефоном. Изменения применяются при следующем подключении.");
         else if (pwdLen > 0)
-            SecurityHintText.Text = "Шифрование выключено — поток передаётся открыто. Пароль сохранён для следующего включения.";
+            SecurityHintText.Text = Loc.T("Шифрование выключено — поток передаётся открыто. Пароль сохранён для следующего включения.");
         else
-            SecurityHintText.Text = "Шифрование выключено. Для общих Wi-Fi сетей задайте пароль (не короче 4 символов), включите защиту и укажите тот же пароль в приложении WiFiCam на телефоне.";
+            SecurityHintText.Text = Loc.T("Шифрование выключено. Для общих Wi-Fi сетей задайте пароль (не короче 4 символов), включите защиту и укажите тот же пароль в приложении WiFiCam на телефоне.");
     }
 
     private void UpdateSecurityUi()
@@ -229,7 +232,7 @@ public partial class SettingsWindow : Window
             want = false;
         }
         UpdateSecurityHint(want, pwd.Length);
-        if (tooShort) SecurityHintText.Text = "Для включения шифрования задайте пароль не короче 4 символов.";
+        if (tooShort) SecurityHintText.Text = Loc.T("Для включения шифрования задайте пароль не короче 4 символов.");
         _main.UpdateSecuritySettings(want, pwd);
         UpdateSecurityUi();
     }
@@ -275,10 +278,10 @@ public partial class SettingsWindow : Window
         SetSlider(NameYSlider, o.NameY);
 
         FrameCombo.SelectedIndex = o.FrameMode switch { "frame1" => 1, "frame2" => 2, "frame3" => 3, "custom" => 4, _ => 0 };
-        FrameFileText.Text = _framePath.Length > 0 ? Path.GetFileName(_framePath) : "файл не выбран";
+        FrameFileText.Text = _framePath.Length > 0 ? Path.GetFileName(_framePath) : Loc.T("файл не выбран");
 
         WmImageCheck.IsChecked = o.ShowWatermarkImage;
-        WmFileText.Text = _wmImagePath.Length > 0 ? Path.GetFileName(_wmImagePath) : "файл не выбран";
+        WmFileText.Text = _wmImagePath.Length > 0 ? Path.GetFileName(_wmImagePath) : Loc.T("файл не выбран");
         SetSlider(WmImageXSlider, o.WatermarkImageX);
         SetSlider(WmImageYSlider, o.WatermarkImageY);
         SetSlider(WmImageWidthSlider, o.WatermarkImageWidth);
@@ -360,8 +363,8 @@ public partial class SettingsWindow : Window
     {
         var dlg = new OpenFileDialog
         {
-            Title = "Выберите PNG-рамку (с прозрачностью)",
-            Filter = "PNG изображения (*.png)|*.png"
+            Title = Loc.T("Выберите PNG-рамку (с прозрачностью)"),
+            Filter = Loc.T("PNG изображения (*.png)|*.png")
         };
         if (dlg.ShowDialog(this) != true) return;
         _framePath = dlg.FileName;
@@ -377,8 +380,8 @@ public partial class SettingsWindow : Window
     {
         var dlg = new OpenFileDialog
         {
-            Title = "Выберите PNG для водяного знака",
-            Filter = "PNG изображения (*.png)|*.png"
+            Title = Loc.T("Выберите PNG для водяного знака"),
+            Filter = Loc.T("PNG изображения (*.png)|*.png")
         };
         if (dlg.ShowDialog(this) != true) return;
         _wmImagePath = dlg.FileName;
@@ -446,29 +449,29 @@ public partial class SettingsWindow : Window
         var info = _main.GetMonitorInfo();
         if (!info.HasStatus || !info.StatusFresh)
         {
-            PowerMonitorText.Text = info.HasStatus
-                ? (info.AudioConnected ? "Телефон не присылает данные о питании (нужна версия приложения на телефоне 1.4.0)." : "Нет данных: телефон не подключён.")
-                : "Нет данных: телефон не подключён.";
-            PowerModeText.Text = enabled ? "" : "Экономия батареи выключена.";
+            PowerMonitorText.Text = info.HasStatus && info.AudioConnected
+                ? Loc.T("Телефон не присылает данные о питании (нужна версия приложения на телефоне 1.4.0).")
+                : Loc.T("Нет данных: телефон не подключён.");
+            PowerModeText.Text = enabled ? "" : Loc.T("Экономия батареи выключена.");
             return;
         }
 
         var parts = new List<string>();
-        parts.Add(info.Battery is int b ? $"Заряд: {b}%" : "Заряд: —");
-        parts.Add(info.Charging == true ? "на зарядке" : "не заряжается");
-        parts.Add(info.BatteryTemp is double t ? $"Температура батареи: {t:0.0} °C" : "Температура: —");
-        parts.Add($"Тепловой статус: {MainWindow.ThermalRu(info.Thermal)}");
+        parts.Add(info.Battery is int b ? Loc.F("Заряд: {0}%", b) : Loc.T("Заряд: —"));
+        parts.Add(Loc.T(info.Charging == true ? "на зарядке" : "не заряжается"));
+        parts.Add(info.BatteryTemp is double t ? Loc.F("Температура батареи: {0:0.0} °C", t) : Loc.T("Температура: —"));
+        parts.Add(Loc.F("Тепловой статус: {0}", MainWindow.ThermalRu(info.Thermal)));
         PowerMonitorText.Text = string.Join("  ·  ", parts);
 
         if (!enabled)
         {
-            PowerModeText.Text = "Экономия батареи выключена.";
+            PowerModeText.Text = Loc.T("Экономия батареи выключена.");
             return;
         }
-        string mode = $"Режим: {info.PowerModeText}.";
-        if (!string.IsNullOrEmpty(info.PowerNotice)) mode += $"\nПричина: {info.PowerNotice}.";
+        string mode = Loc.F("Режим: {0}.", info.PowerModeText);
+        if (!string.IsNullOrEmpty(info.PowerNotice)) mode += "\n" + Loc.F("Причина: {0}.", info.PowerNotice);
         if (info.PowerLowActive || info.PowerHotActive)
-            mode += "\nПорог сработал: действует правило из настроек выше.";
+            mode += "\n" + Loc.T("Порог сработал: действует правило из настроек выше.");
         PowerModeText.Text = mode;
     }
 
@@ -505,53 +508,55 @@ public partial class SettingsWindow : Window
         if (!enabled || muted)
         {
             pct = 0;
-            AudioLevelDbText.Text = muted ? "Mute" : "−∞ дБ";
+            AudioLevelDbText.Text = muted ? Loc.T("Mute") : Loc.T("−∞ дБ");
         }
         else
         {
-            AudioLevelDbText.Text = db <= -59.5 ? "−∞ дБ" : $"{db:0.0} дБ";
+            AudioLevelDbText.Text = db <= -59.5 ? Loc.T("−∞ дБ") : Loc.F("{0:0.0} дБ", db);
         }
         AudioLevelBar.Value = pct;
 
         string status;
         if (!enabled)
         {
-            status = "Передача звука выключена: телефон не присылает звук, виртуальный микрофон отдаёт тишину.";
+            status = Loc.T("Передача звука выключена: телефон не присылает звук, виртуальный микрофон отдаёт тишину.");
         }
         else if (muted)
         {
-            status = "Mute включён: микрофон на телефоне выключен, виртуальный микрофон на ПК молчит.";
+            status = Loc.T("Mute включён: микрофон на телефоне выключен, виртуальный микрофон на ПК молчит.");
         }
         else if (!info.AudioConnected)
         {
-            status = "Телефон не подключён.";
+            status = Loc.T("Телефон не подключён.");
         }
         else if (info.AudioActive == true)
         {
-            string src = info.AudioSource == "mic_system" ? "микрофон + системный звук" : "микрофон";
-            status = $"Телефон передаёт звук ({src}). " +
-                     (info.AudioHasDecoder ? "AAC-декодер работает, PCM идёт в виртуальный микрофон." : "Ожидание AUDIO_CONFIG…");
+            string src = Loc.T(info.AudioSource == "mic_system" ? "микрофон + системный звук" : "микрофон");
+            string tail = info.AudioHasDecoder
+                ? Loc.T("AAC-декодер работает, PCM идёт в виртуальный микрофон.")
+                : Loc.T("Ожидание AUDIO_CONFIG…");
+            status = Loc.F("Телефон передаёт звук ({0}). {1}", src, tail);
         }
         else if (info.AudioSupported == false)
         {
-            status = "Телефон не может передавать звук: на телефоне нет разрешения на микрофон или установлена старая версия WiFiCam (нужна 1.4.0).";
+            status = Loc.T("Телефон не может передавать звук: на телефоне нет разрешения на микрофон или установлена старая версия WiFiCam (нужна 1.4.0).");
         }
         else
         {
-            status = "Ожидание звука от телефона…";
+            status = Loc.T("Ожидание звука от телефона…");
         }
 
         if (!string.IsNullOrEmpty(info.AudioNote) && enabled && !muted)
-            status += $"\nТелефон: {info.AudioNote}.";
+            status += "\n" + Loc.F("Телефон: {0}.", Loc.T(info.AudioNote));
         if (enabled && !muted && info.AudioConnected && info.AudioActive == true && info.AudioSource != S.AudioSource)
-            status += "\nЗапрошенный источник пока недоступен — используется то, что указано в статусе телефона.";
+            status += "\n" + Loc.T("Запрошенный источник пока недоступен — используется то, что указано в статусе телефона.");
 
         AudioStatusText.Text = status;
 
         bool registered = _main.IsVirtualMicRegistered();
         MicRegistrationText.Text = registered
-            ? "Виртуальный микрофон зарегистрирован в системе: DirectShow-устройство «WiFiCam Virtual Microphone» (видно ffmpeg и DirectShow-приложениям)."
-            : "Виртуальный микрофон не зарегистрирован в системе. Запустите install.cmd из релизного архива (или regsvr32 WiFiCamVirtualMic.dll от администратора).";
+            ? Loc.T("Виртуальный микрофон зарегистрирован в системе: DirectShow-устройство «WiFiCam Virtual Microphone» (видно ffmpeg и DirectShow-приложениям).")
+            : Loc.T("Виртуальный микрофон не зарегистрирован в системе. Запустите install.cmd из релизного архива (или regsvr32 WiFiCamVirtualMic.dll от администратора).");
         MicRegistrationText.Foreground = registered ? OkBrush : WarnBrush;
     }
 
@@ -610,7 +615,7 @@ public partial class SettingsWindow : Window
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "Не удалось открыть ссылку: " + ex.Message, "WiFiCam", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, Loc.F("Не удалось открыть ссылку: {0}", ex.Message), "WiFiCam", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 
@@ -618,13 +623,44 @@ public partial class SettingsWindow : Window
 
     private void LoadLanguageFromSettings()
     {
-        LanguageCombo.SelectedIndex = 0; // доступен только русский
+        LanguageCombo.SelectedIndex = S.Language == Loc.LangEn ? 1 : 0; // 0 — Русский, 1 — English
     }
 
     private void Language_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (_loading) return;
-        _main.UpdateLanguage("ru");
+        _main.UpdateLanguage(LanguageCombo.SelectedIndex == 1 ? Loc.LangEn : Loc.LangRu);
+    }
+
+    private void OnLanguageChanged()
+    {
+        if (_closed) return;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (_closed) return;
+            Loc.ApplyToWindow(this);
+            // Пересинхронизировать отображаемый выбранный пункт списка языков после смены языка.
+            int wantLang = S.Language == Loc.LangEn ? 1 : 0;
+            if (LanguageCombo.SelectedIndex == wantLang)
+            {
+                bool prev = _loading;
+                _loading = true;
+                try
+                {
+                    LanguageCombo.SelectedIndex = -1;
+                    LanguageCombo.SelectedIndex = wantLang;
+                }
+                finally { _loading = prev; }
+            }
+            UpdateSecurityUi();
+            UpdateSecurityHint(EncryptCheck.IsChecked == true, VisiblePassword.Length);
+            UpdatePowerLabels();
+            UpdatePowerMonitorUi();
+            UpdateSoundUi();
+            RefreshUpdatesUi();
+            UpdateOverlayValueLabels();
+            if (ThemesPanelScroll.Visibility == Visibility.Visible) BuildThemeCards();
+        }));
     }
 
     // ============================================================ вкладка «Темы»
@@ -640,10 +676,10 @@ public partial class SettingsWindow : Window
             {
                 Style = (Style)FindResource("ThemeCardButton"),
                 Tag = t.Id,
-                ToolTip = t.Description
+                ToolTip = Loc.T(t.Description)
             };
             System.Windows.Automation.AutomationProperties.SetAutomationId(btn, "ThemeCard_" + t.Id);
-            System.Windows.Automation.AutomationProperties.SetName(btn, t.Name);
+            System.Windows.Automation.AutomationProperties.SetName(btn, Loc.T(t.Name));
             if (selected)
             {
                 btn.BorderBrush = ThemeManager.Brush("AccentBrush");
@@ -755,7 +791,7 @@ public partial class SettingsWindow : Window
 
         root.Children.Add(new TextBlock
         {
-            Text = t.Name,
+            Text = Loc.T(t.Name),
             FontSize = 13.5,
             FontWeight = FontWeights.SemiBold,
             Foreground = ThemeManager.Brush("TextPrimaryBrush"),
@@ -764,7 +800,7 @@ public partial class SettingsWindow : Window
         });
         root.Children.Add(new TextBlock
         {
-            Text = t.Description,
+            Text = Loc.T(t.Description),
             FontSize = 11.5,
             Foreground = ThemeManager.Brush("MutedBrush"),
             Margin = new Thickness(0, 3, 0, 0),
@@ -773,7 +809,7 @@ public partial class SettingsWindow : Window
         });
         root.Children.Add(new TextBlock
         {
-            Text = selected ? "✓ Выбрана" : "Нажмите, чтобы применить",
+            Text = selected ? Loc.T("✓ Выбрана") : Loc.T("Нажмите, чтобы применить"),
             FontSize = 11.5,
             FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
             Foreground = selected ? ThemeManager.Brush("LinkBrush") : ThemeManager.Brush("MutedBrush"),

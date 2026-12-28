@@ -12,6 +12,8 @@ public partial class MainWindow
     private const string GitHubUrl = "https://github.com/REDiKAN/WiFiCam";
 
     private bool _updateBusy;
+    private string _updateState = "checking";
+    private string _updateArg = "";
 
     internal static string GitHubRepoUrl => GitHubUrl;
 
@@ -25,7 +27,7 @@ public partial class MainWindow
         }
     }
 
-    internal string UpdateStatusText { get; private set; } = "Проверка обновлений…";
+    internal string UpdateStatusText { get; private set; } = Loc.T("Проверка обновлений…");
     internal string? UpdateUrl { get; private set; }
     internal bool UpdateAvailable => UpdateUrl != null;
     internal bool UpdateBusy => _updateBusy;
@@ -35,6 +37,29 @@ public partial class MainWindow
     private void RaiseUpdateState()
     {
         try { UpdateStateChanged?.Invoke(); } catch { }
+    }
+
+    private void SetUpdateState(string state, string arg = "")
+    {
+        _updateState = state;
+        _updateArg = arg;
+        RefreshUpdateStatusText();
+    }
+
+    /// <summary>Пересобирает текст статуса обновлений на текущем языке (вызывается и при смене языка).</summary>
+    internal void RefreshUpdateStatusText()
+    {
+        UpdateStatusText = _updateState switch
+        {
+            "checking" => Loc.T("Проверка обновлений…"),
+            "off" => Loc.T("Автообновление выключено"),
+            "available" => Loc.F("Доступна новая версия {0}", _updateArg),
+            "latest" => Loc.F("У вас последняя версия ({0})", _updateArg),
+            "unknown" => Loc.T("Не удалось определить версию последнего релиза"),
+            "error" => Loc.F("Не удалось проверить обновления: {0}", _updateArg),
+            _ => Loc.T("Автообновление выключено")
+        };
+        RaiseUpdateState();
     }
 
     internal void UpdateAutoUpdate(bool enabled)
@@ -49,8 +74,7 @@ public partial class MainWindow
         else
         {
             UpdateUrl = null;
-            UpdateStatusText = "Автообновление выключено";
-            RaiseUpdateState();
+            SetUpdateState("off");
         }
     }
 
@@ -60,8 +84,7 @@ public partial class MainWindow
         if (_updateBusy) return;
         _updateBusy = true;
         UpdateUrl = null;
-        UpdateStatusText = "Проверка обновлений…";
-        RaiseUpdateState();
+        SetUpdateState("checking");
         try
         {
             var asm = typeof(MainWindow).Assembly.GetName().Version ?? new Version(0, 0, 0);
@@ -77,21 +100,21 @@ public partial class MainWindow
                 if (latest > current)
                 {
                     UpdateUrl = url.Length > 0 ? url : ReleasesPageUrl;
-                    UpdateStatusText = $"Доступна новая версия {latest.Major}.{latest.Minor}.{Math.Max(latest.Build, 0)}";
+                    SetUpdateState("available", $"{latest.Major}.{latest.Minor}.{Math.Max(latest.Build, 0)}");
                 }
                 else
                 {
-                    UpdateStatusText = $"У вас последняя версия ({AppVersionText})";
+                    SetUpdateState("latest", AppVersionText);
                 }
             }
             else
             {
-                UpdateStatusText = "Не удалось определить версию последнего релиза";
+                SetUpdateState("unknown");
             }
         }
         catch (Exception ex)
         {
-            UpdateStatusText = "Не удалось проверить обновления: " + ex.Message;
+            SetUpdateState("error", ex.Message);
         }
         finally
         {
@@ -103,7 +126,11 @@ public partial class MainWindow
 
     internal void UpdateLanguage(string language)
     {
-        _settings.Language = "ru";
+        string lang = Loc.Normalize(language);
+        if (_settings.Language == lang && Loc.Current == lang) return;
+        _settings.Language = lang;
         _settingsService.Save(_settings);
+        Log.Write($"Language={lang}");
+        Loc.SetLanguage(lang);
     }
 }

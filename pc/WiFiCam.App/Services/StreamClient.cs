@@ -82,7 +82,7 @@ public sealed class StreamClient : IDisposable
         {
             var task = tcp.ConnectAsync(host, port);
             if (!task.Wait(4000))
-                throw new TimeoutException("телефон не отвечает");
+                throw new TimeoutException(Loc.T("телефон не отвечает"));
             if (!tcp.Connected)
                 throw new SocketException((int)SocketError.NotConnected);
 
@@ -96,7 +96,7 @@ public sealed class StreamClient : IDisposable
             {
                 string pwd = (password ?? "").Trim();
                 if (pwd.Length < 4)
-                    throw new InvalidOperationException("Для шифрования задайте пароль не короче 4 символов");
+                    throw new InvalidOperationException(Loc.T("Для шифрования задайте пароль не короче 4 символов"));
                 tcp.ReceiveTimeout = HandshakeTimeoutMs;
                 PerformHandshake(pwd);
                 tcp.ReceiveTimeout = 0;
@@ -142,9 +142,9 @@ public sealed class StreamClient : IDisposable
             var (type, payload) = ReadRawFrame(GetStream());
 
             if (type == MsgError)
-                throw new InvalidOperationException(ParseErrorMessage(payload, "Телефон отклонил подключение"));
+                throw new InvalidOperationException(ParseErrorMessage(payload, Loc.T("Телефон отклонил подключение")));
             if (type != MsgAuthChallenge)
-                throw new InvalidOperationException("Телефон не поддерживает шифрование потока (нужна версия WiFiCam 1.6.0 на телефоне)");
+                throw new InvalidOperationException(Loc.T("Телефон не поддерживает шифрование потока (нужна версия WiFiCam 1.6.0 на телефоне)"));
 
             byte[] serverNonce;
             byte[] serverProof;
@@ -156,15 +156,15 @@ public sealed class StreamClient : IDisposable
             }
             catch
             {
-                throw new InvalidOperationException("Некорректный ответ телефона при установке шифрования");
+                throw new InvalidOperationException(Loc.T("Некорректный ответ телефона при установке шифрования"));
             }
             if (serverNonce.Length != 16 || serverProof.Length != 32)
-                throw new InvalidOperationException("Некорректный ответ телефона при установке шифрования");
+                throw new InvalidOperationException(Loc.T("Некорректный ответ телефона при установке шифрования"));
 
             byte[] master = Rfc2898DeriveBytes.Pbkdf2(password, salt, Pbkdf2Iterations, HashAlgorithmName.SHA256, 32);
             byte[] expectedServerProof = HmacParts(master, "server", salt, clientNonce, serverNonce);
             if (!CryptographicOperations.FixedTimeEquals(expectedServerProof, serverProof))
-                throw new InvalidOperationException("Неверный пароль: телефон не подтвердил ключ шифрования");
+                throw new InvalidOperationException(Loc.T("Неверный пароль: телефон не подтвердил ключ шифрования"));
 
             byte[] clientProof = HmacParts(master, "client", salt, clientNonce, serverNonce);
             SendFrame(MsgAuthFinish, JsonSerializer.SerializeToUtf8Bytes(new { proof = Convert.ToBase64String(clientProof) }));
@@ -183,19 +183,19 @@ public sealed class StreamClient : IDisposable
         }
         catch (EndOfStreamException)
         {
-            throw new InvalidOperationException("Телефон закрыл соединение при установке шифрования: проверьте пароль и что на телефоне WiFiCam 1.6.0 с заданным паролем.");
+            throw new InvalidOperationException(Loc.T("Телефон закрыл соединение при установке шифрования: проверьте пароль и что на телефоне WiFiCam 1.6.0 с заданным паролем."));
         }
         catch (IOException ex)
         {
-            throw new InvalidOperationException("Не удалось установить защищённое соединение (таймаут или обрыв): " + ex.Message);
+            throw new InvalidOperationException(Loc.F("Не удалось установить защищённое соединение (таймаут или обрыв): {0}", ex.Message));
         }
         catch (Exception ex)
         {
-            throw new InvalidOperationException("Ошибка установки защищённого соединения: " + ex.Message);
+            throw new InvalidOperationException(Loc.F("Ошибка установки защищённого соединения: {0}", ex.Message));
         }
     }
 
-    private NetworkStream GetStream() => _stream ?? throw new InvalidOperationException("Нет потока");
+    private NetworkStream GetStream() => _stream ?? throw new InvalidOperationException(Loc.T("Нет потока"));
 
     private static byte[] HmacParts(byte[] key, string label, params byte[][] parts)
     {
@@ -221,7 +221,7 @@ public sealed class StreamClient : IDisposable
             if (doc.RootElement.TryGetProperty("error", out var e))
             {
                 string? msg = e.GetString();
-                if (!string.IsNullOrWhiteSpace(msg)) return msg;
+                if (!string.IsNullOrWhiteSpace(msg)) return Loc.T(msg);
             }
         }
         catch { }
@@ -236,7 +236,7 @@ public sealed class StreamClient : IDisposable
         byte type = hdr[0];
         int len = BinaryPrimitives.ReadInt32LittleEndian(hdr.AsSpan(1, 4));
         if (len < 0 || len > 16 * 1024 * 1024)
-            throw new InvalidDataException("Некорректный размер пакета");
+            throw new InvalidDataException(Loc.T("Некорректный размер пакета"));
         var payload = new byte[len];
         stream.ReadExactly(payload, 0, len);
         return (type, payload);
@@ -252,7 +252,7 @@ public sealed class StreamClient : IDisposable
         }
         catch (Exception ex)
         {
-            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+            Closed?.Invoke(Loc.F("Ошибка отправки команды: {0}", ex.Message));
         }
     }
 
@@ -266,7 +266,7 @@ public sealed class StreamClient : IDisposable
         }
         catch (Exception ex)
         {
-            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+            Closed?.Invoke(Loc.F("Ошибка отправки команды: {0}", ex.Message));
         }
     }
 
@@ -281,7 +281,7 @@ public sealed class StreamClient : IDisposable
         }
         catch (Exception ex)
         {
-            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+            Closed?.Invoke(Loc.F("Ошибка отправки команды: {0}", ex.Message));
         }
     }
 
@@ -296,7 +296,7 @@ public sealed class StreamClient : IDisposable
         }
         catch (Exception ex)
         {
-            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+            Closed?.Invoke(Loc.F("Ошибка отправки команды: {0}", ex.Message));
         }
     }
 
@@ -310,7 +310,7 @@ public sealed class StreamClient : IDisposable
         }
         catch (Exception ex)
         {
-            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+            Closed?.Invoke(Loc.F("Ошибка отправки команды: {0}", ex.Message));
         }
     }
 
@@ -325,7 +325,7 @@ public sealed class StreamClient : IDisposable
         }
         catch (Exception ex)
         {
-            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+            Closed?.Invoke(Loc.F("Ошибка отправки команды: {0}", ex.Message));
         }
     }
 
@@ -339,7 +339,7 @@ public sealed class StreamClient : IDisposable
         }
         catch (Exception ex)
         {
-            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+            Closed?.Invoke(Loc.F("Ошибка отправки команды: {0}", ex.Message));
         }
     }
 
@@ -353,7 +353,7 @@ public sealed class StreamClient : IDisposable
         }
         catch (Exception ex)
         {
-            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+            Closed?.Invoke(Loc.F("Ошибка отправки команды: {0}", ex.Message));
         }
     }
 
@@ -368,7 +368,7 @@ public sealed class StreamClient : IDisposable
         }
         catch (Exception ex)
         {
-            Closed?.Invoke("Ошибка отправки команды: " + ex.Message);
+            Closed?.Invoke(Loc.F("Ошибка отправки команды: {0}", ex.Message));
         }
     }
 
@@ -376,7 +376,7 @@ public sealed class StreamClient : IDisposable
     {
         lock (_sendLock)
         {
-            var stream = _stream ?? throw new InvalidOperationException("Нет соединения");
+            var stream = _stream ?? throw new InvalidOperationException(Loc.T("Нет соединения"));
             byte[] data = _encrypted ? _sendCipher!.Encrypt(type, payload) : payload;
             Span<byte> hdr = stackalloc byte[5];
             hdr[0] = type;
@@ -389,7 +389,7 @@ public sealed class StreamClient : IDisposable
 
     private void ReadLoop()
     {
-        string reason = "Соединение закрыто";
+        string reason = Loc.T("Соединение закрыто");
         try
         {
             var stream = GetStream();
@@ -442,12 +442,12 @@ public sealed class StreamClient : IDisposable
                         break;
 
                     case MsgError:
-                        string msg = "Ошибка на телефоне";
+                        string msg = Loc.T("Ошибка на телефоне");
                         try
                         {
                             using var doc = JsonDocument.Parse(payload);
                             if (doc.RootElement.TryGetProperty("error", out var e))
-                                msg = e.GetString() ?? msg;
+                                msg = Loc.T(e.GetString() ?? msg);
                         }
                         catch { }
                         ErrorReceived?.Invoke(msg);
@@ -457,23 +457,23 @@ public sealed class StreamClient : IDisposable
         }
         catch (EndOfStreamException)
         {
-            reason = "Телефон закрыл соединение";
+            reason = Loc.T("Телефон закрыл соединение");
         }
         catch (IOException ex)
         {
-            reason = "Обрыв связи: " + ex.Message;
+            reason = Loc.F("Обрыв связи: {0}", ex.Message);
         }
         catch (SocketException ex)
         {
-            reason = "Обрыв связи: " + ex.Message;
+            reason = Loc.F("Обрыв связи: {0}", ex.Message);
         }
         catch (ObjectDisposedException)
         {
-            reason = _stopRequested ? "Отключено" : "Соединение закрыто";
+            reason = _stopRequested ? Loc.T("Отключено") : Loc.T("Соединение закрыто");
         }
         catch (CryptographicException)
         {
-            reason = "Ошибка расшифровки потока (неверный пароль или повреждённые данные)";
+            reason = Loc.T("Ошибка расшифровки потока (неверный пароль или повреждённые данные)");
         }
         catch (Exception ex)
         {

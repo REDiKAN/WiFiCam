@@ -110,15 +110,15 @@ public partial class MainWindow
             if (on && ShutterOverlay.Child is StackPanel sp && sp.Children.Count > 1 &&
                 sp.Children[1] is TextBlock tb)
             {
-                string hotkey = _hotkeyRegistered ? _shutterHotkeyText : "горячая клавиша занята";
+                string hotkey = _hotkeyRegistered ? _shutterHotkeyText : Loc.T("горячая клавиша занята");
                 string text = "  ·  " + hotkey;
                 if (tb.Text != text) tb.Text = text;
             }
         }
 
         BtnShutter.ToolTip = _hotkeyRegistered
-            ? $"Приватная шторка: чёрный кадр в виртуальную камеру ({_shutterHotkeyText})"
-            : "Приватная шторка: чёрный кадр в виртуальную камеру";
+            ? Loc.F("Приватная шторка: чёрный кадр в виртуальную камеру ({0})", _shutterHotkeyText)
+            : Loc.T("Приватная шторка: чёрный кадр в виртуальную камеру");
         UpdateTrayShutterItem();
     }
 
@@ -134,7 +134,7 @@ public partial class MainWindow
     {
         if (!_pipeline.TryGetSnapshot(out byte[] bgra, out int w, out int h) || bgra.Length == 0)
         {
-            ShowSnapshotFeedback("Нет кадра");
+            ShowSnapshotFeedback(Loc.T("Нет кадра"));
             return;
         }
         try
@@ -157,17 +157,17 @@ public partial class MainWindow
             if (copied)
             {
                 Log.Write($"Snapshot {w}x{h} -> clipboard");
-                ShowSnapshotFeedback("Скопировано ✓");
+                ShowSnapshotFeedback(Loc.T("Скопировано ✓"));
             }
             else
             {
-                ShowSnapshotFeedback("Буфер занят");
+                ShowSnapshotFeedback(Loc.T("Буфер занят"));
             }
         }
         catch (Exception ex)
         {
             Log.Write("Snapshot error: " + ex.Message);
-            ShowSnapshotFeedback("Ошибка");
+            ShowSnapshotFeedback(Loc.T("Ошибка"));
         }
     }
 
@@ -183,7 +183,7 @@ public partial class MainWindow
             timer.Tick += (_, _) =>
             {
                 timer.Stop();
-                if (BtnSnapshot != null) BtnSnapshot.Content = "Снимок в буфер";
+                if (BtnSnapshot != null) BtnSnapshot.Content = Loc.T("Снимок в буфер");
             };
             _snapshotFeedbackTimer = timer;
         }
