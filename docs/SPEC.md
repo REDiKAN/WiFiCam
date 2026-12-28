@@ -243,3 +243,41 @@ Android (Kotlin, Camera2 + MediaCodec)                    Windows 11
   `Power mode Normal→Reduced→Normal`, `Normal→Paused→Normal`, notify-only, игнорирование зарядки, thermal=severe;
   обновления (1.4.0 — последняя), переключатель автообновления, вкладка локализации. Android: сборка debug/release,
   логика проверена ревью, на реальном устройстве не запускалось.
+
+## 10. Версия 1.5.0 — темы интерфейса (реализовано)
+
+Только ПК-часть; протокол и Android-приложение не менялись (APK пересобран как 1.5.0 / versionCode 6).
+
+- **Настройка**: `AppSettings.Theme` (строка, по умолчанию `"dark"`), `Normalize()` допускает `dark`, `corp-blue`,
+  `mono`, `sand`, `mint`, `lavender`. Применяется в `App.OnStartup` и в конструкторе `MainWindow` до
+  `InitializeComponent()`.
+- **`ThemeManager`** (`services/ThemeManager.cs`): список `ThemeInfo` (Id, Name, Description, IsDark, Palette) из
+  6 тем; палитра — 35 именованных кистей: `WindowBgBrush`, `CardBgBrush`, `CardBorderBrush`, `TextPrimaryBrush`,
+  `TextSecondaryBrush`, `TextButtonBrush`, `MutedBrush`, `AccentBrush`, `AccentHoverBrush`, `AccentPressedBrush`,
+  `AccentTextBrush` (текст на акценте и на выбранных переключателях), `ControlBgBrush`, `ControlBorderBrush`,
+  `ControlHoverBgBrush`, `PressedBgBrush`, `SelectedBgBrush`, `SelectedBorderBrush`, `InputBgBrush`,
+  `InputBorderBrush`, `PopupBgBrush`, `ComboHighlightBgBrush`, `ComboSelectedBgBrush`, `ListItemHoverBgBrush`,
+  `ListItemSelectedBgBrush`, `TabTextBrush`, `LinkBrush`, `SuccessBrush`, `WarningBrush`, `DangerBrush`,
+  `WarningPanelBgBrush`, `WarningPanelBorderBrush`, `WarningPanelTextBrush`, `PreviewBgBrush`, `PreviewMutedBrush`.
+  `Apply(id)` записывает замороженные `SolidColorBrush` в `Application.Current.Resources`, обновляет заголовки
+  окон (DWM `DWMWA_USE_IMMERSIVE_DARK_MODE`, атрибут 20 с откатом на 19) для всех открытых окон и вызывает
+  `ThemeChanged`. Хелпер `Brush(key)` используется кодом (`FocusExposure`, `SettingsWindow` статусы).
+- **Темы**: `dark` «Стандартная тёмная» (палитра 1.4.0 без изменений), `corp-blue` «Корпоративный синий»
+  (тёмно-синий фон #0A192B, акцент #2E7BE6), `mono` «Чистый монохром» (чёрный/белый/серый, Accent #EDEDED с
+  тёмным текстом, SelectedBg #E8E8E8), `sand` «Тёплый песочный» (светлая: фон #F2E7D3, акцент #BE7426),
+  `mint` «Свежий мятно-бирюзовый» (светлая: фон #E6F6F2, акцент #0E9C89), `lavender` «Лавандовый пастельный»
+  (светлая: фон #F1ECFA, акцент #7B5BD6). Для светлых тем статусные цвета затемнены, панель предупреждений —
+  светло-янтарная.
+- **XAML**: все цветовые литералы главного окна и окна настроек заменены на `{DynamicResource ...}`; локальные
+  кисти `CardBg/CardBorder/MutedBrush` убраны; `PrimaryButton`, `PillToggle`, `PillButton`, `TabToggle`, `DarkCheck`,
+  `DarkBox`, `DarkCombo`, `DarkComboItem`, `PosValue`, `LevelBar`, `ThemeCardButton`, стили списка телефонов
+  используют кисти темы. Поверх превью элементы (статус-плашка, «Шторка», разрешение, «Нет сигнала», точка статуса)
+  сохраняют фиксированные светлые/тёмные цвета и от темы не зависят. Оверлеи на видео (белый текст/рамки) — тоже.
+- **Вкладка «Темы»**: 7-я вкладка окна настроек (`TabThemes`, `ThemesPanelScroll`, `WrapPanel ThemesWrap`).
+  Карточки строятся в `SettingsWindow.BuildThemeCards()`: кнопка `ThemeCardButton` с `AutomationId`
+  `ThemeCard_<id>`, мини-превью (окно + боковая панель + акцентная кнопка + строки текста в цветах темы), название,
+  описание, «✓ Выбрана» / «Нажмите, чтобы применить»; выбранная карточка — рамка акцентным цветом. Клик →
+  `MainWindow.UpdateTheme(id)` → сохранить `Theme`, `ThemeManager.Apply(id)`, лог `Theme=<id>`.
+- **Проверка**: UI Automation кликает по всем 6 карточкам; для каждой темы сняты главное окно и окно настроек;
+  проверены светлая тема на вкладках «Общие», «Оверлеи», «Звук» и др., сохранение `Theme=lavender` после
+  перезапуска, возврат на `dark`, тёмный/светлый заголовок окна. Тёмная тема визуально совпадает с 1.4.0.

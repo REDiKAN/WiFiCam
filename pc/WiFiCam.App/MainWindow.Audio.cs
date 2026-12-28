@@ -62,4 +62,17 @@ public partial class MainWindow
         bool active = _settings.AudioEnabled && !_settings.MicMuted;
         _client.SendAudio(active, _settings.AudioSource);
     }
+
+    // ------------------------------------------------------------ тема интерфейса
+
+    /// <summary>Применяет и сохраняет тему оформления (вкладка «Темы»).</summary>
+    internal void UpdateTheme(string themeId)
+    {
+        string id = ThemeManager.Normalize(themeId);
+        if (_settings.Theme == id && ThemeManager.CurrentId == id) return;
+        _settings.Theme = id;
+        _settingsService.Save(_settings);
+        ThemeManager.Apply(id);
+        Log.Write($"Theme={id}");
+    }
 }

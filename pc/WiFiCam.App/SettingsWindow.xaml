@@ -3,17 +3,14 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Настройки — WiFiCam" Height="700" Width="940" MinHeight="600" MinWidth="860"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
-        Background="#0E1117" Foreground="#E8ECF2"
+        Background="{DynamicResource WindowBgBrush}" Foreground="{DynamicResource TextPrimaryBrush}"
         FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display">
     <Window.Resources>
-        <SolidColorBrush x:Key="CardBg" Color="#161B24"/>
-        <SolidColorBrush x:Key="CardBorder" Color="#242C3A"/>
-        <SolidColorBrush x:Key="MutedBrush" Color="#8B95A7"/>
 
         <Style x:Key="Card" TargetType="Border">
-            <Setter Property="Background" Value="{StaticResource CardBg}"/>
-            <Setter Property="BorderBrush" Value="{StaticResource CardBorder}"/>
+            <Setter Property="Background" Value="{DynamicResource CardBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="CornerRadius" Value="10"/>
             <Setter Property="Padding" Value="14"/>
@@ -23,14 +20,14 @@
         <Style x:Key="SectionTitle" TargetType="TextBlock">
             <Setter Property="FontSize" Value="11"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Foreground" Value="{StaticResource MutedBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
             <Setter Property="Margin" Value="0,0,0,6"/>
         </Style>
 
         <Style x:Key="PillToggle" TargetType="ToggleButton">
-            <Setter Property="Foreground" Value="#DCE3EE"/>
-            <Setter Property="Background" Value="#1E2430"/>
-            <Setter Property="BorderBrush" Value="#2E3646"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextButtonBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource ControlBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource ControlBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="8,8"/>
             <Setter Property="Cursor" Value="Hand"/>
@@ -46,12 +43,12 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#262E3D"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ControlHoverBgBrush}"/>
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#2B4F8F"/>
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="#4C8DFF"/>
-                                <Setter Property="Foreground" Value="White"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SelectedBgBrush}"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource SelectedBorderBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.45"/>
@@ -63,7 +60,7 @@
         </Style>
 
         <Style x:Key="TabToggle" TargetType="ToggleButton">
-            <Setter Property="Foreground" Value="#C8D1DF"/>
+            <Setter Property="Foreground" Value="{DynamicResource TabTextBrush}"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderBrush" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="1"/>
@@ -82,12 +79,12 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#1E2430"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ControlBgBrush}"/>
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#2B4F8F"/>
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="#4C8DFF"/>
-                                <Setter Property="Foreground" Value="White"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SelectedBgBrush}"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource SelectedBorderBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -96,9 +93,9 @@
         </Style>
 
         <Style x:Key="PillButton" TargetType="Button">
-            <Setter Property="Foreground" Value="#DCE3EE"/>
-            <Setter Property="Background" Value="#1E2430"/>
-            <Setter Property="BorderBrush" Value="#2E3646"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextButtonBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource ControlBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource ControlBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="12,7"/>
             <Setter Property="Cursor" Value="Hand"/>
@@ -114,11 +111,11 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#262E3D"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ControlHoverBgBrush}"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#2B4F8F"/>
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="#4C8DFF"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PressedBgBrush}"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource SelectedBorderBrush}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -127,8 +124,8 @@
         </Style>
 
         <Style x:Key="PrimaryButton" TargetType="Button">
-            <Setter Property="Foreground" Value="White"/>
-            <Setter Property="Background" Value="#3B7BFF"/>
+            <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
             <Setter Property="Padding" Value="14,10"/>
             <Setter Property="FontSize" Value="13.5"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
@@ -142,10 +139,10 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#528BFF"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentHoverBrush}"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#2F66DB"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentPressedBrush}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -154,25 +151,25 @@
         </Style>
 
         <Style x:Key="DarkCheck" TargetType="CheckBox">
-            <Setter Property="Foreground" Value="#DCE3EE"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextButtonBrush}"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Margin" Value="0,4,14,0"/>
             <Setter Property="Cursor" Value="Hand"/>
         </Style>
 
         <Style x:Key="DarkBox" TargetType="TextBox">
-            <Setter Property="Background" Value="#0E131B"/>
-            <Setter Property="Foreground" Value="#E8ECF2"/>
-            <Setter Property="CaretBrush" Value="#E8ECF2"/>
-            <Setter Property="SelectionBrush" Value="#3B7BFF"/>
-            <Setter Property="BorderBrush" Value="#2E3646"/>
+            <Setter Property="Background" Value="{DynamicResource InputBgBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource ControlBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="7,5"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
         </Style>
 
         <Style x:Key="DarkComboItem" TargetType="ComboBoxItem">
-            <Setter Property="Foreground" Value="#E8ECF2"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Padding" Value="10,7"/>
             <Setter Property="Template">
@@ -184,10 +181,10 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsHighlighted" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#2B4F8F"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ComboHighlightBgBrush}"/>
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#26406B"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ComboSelectedBgBrush}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -196,7 +193,7 @@
         </Style>
 
         <Style x:Key="DarkCombo" TargetType="ComboBox">
-            <Setter Property="Foreground" Value="#E8ECF2"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
             <Setter Property="Height" Value="36"/>
             <Setter Property="ItemContainerStyle" Value="{StaticResource DarkComboItem}"/>
             <Setter Property="Template">
@@ -207,14 +204,14 @@
                                           IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
                                 <ToggleButton.Template>
                                     <ControlTemplate TargetType="ToggleButton">
-                                        <Border x:Name="Bd" Background="#0E131B" BorderBrush="#2E3646"
+                                        <Border x:Name="Bd" Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource ControlBorderBrush}"
                                                 BorderThickness="1" CornerRadius="7">
-                                            <TextBlock Text="▾" Foreground="#8B95A7" HorizontalAlignment="Right"
+                                            <TextBlock Text="▾" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Right"
                                                        VerticalAlignment="Center" Margin="0,0,10,0"/>
                                         </Border>
                                         <ControlTemplate.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
-                                                <Setter TargetName="Bd" Property="BorderBrush" Value="#4C8DFF"/>
+                                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource SelectedBorderBrush}"/>
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
@@ -226,7 +223,7 @@
                                               Margin="10,0,28,0" VerticalAlignment="Center" HorizontalAlignment="Left"/>
                             <Popup x:Name="Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"
                                    AllowsTransparency="True" Focusable="False" PopupAnimation="Slide">
-                                <Border Background="#161B24" BorderBrush="#2E3646" BorderThickness="1"
+                                <Border Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource ControlBorderBrush}" BorderThickness="1"
                                         CornerRadius="7" MinWidth="{TemplateBinding ActualWidth}"
                                         MaxHeight="{TemplateBinding MaxDropDownHeight}" Margin="0,3,0,0">
                                     <ScrollViewer>
@@ -252,7 +249,7 @@
         </Style>
 
         <Style x:Key="PosValue" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="#DCE3EE"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextButtonBrush}"/>
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="HorizontalAlignment" Value="Right"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
@@ -263,9 +260,9 @@
             <Setter Property="Height" Value="14"/>
             <Setter Property="Minimum" Value="0"/>
             <Setter Property="Maximum" Value="100"/>
-            <Setter Property="Foreground" Value="#3FD18A"/>
-            <Setter Property="Background" Value="#0E131B"/>
-            <Setter Property="BorderBrush" Value="#2E3646"/>
+            <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource InputBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource ControlBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -278,6 +275,35 @@
                                         Background="{TemplateBinding Foreground}" CornerRadius="5"/>
                             </Grid>
                         </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ThemeCardButton" TargetType="Button">
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource CardBgBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="12"/>
+            <Setter Property="Margin" Value="0,0,10,10"/>
+            <Setter Property="Width" Value="272"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="10" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource ControlBgBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PressedBgBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
@@ -305,6 +331,8 @@
                           Margin="8,0,0,0" Click="TabUpdates_Click"/>
             <ToggleButton x:Name="TabLocale" Content="Локализация" Style="{StaticResource TabToggle}"
                           Margin="8,0,0,0" Click="TabLocale_Click"/>
+            <ToggleButton x:Name="TabThemes" Content="Темы" Style="{StaticResource TabToggle}"
+                          Margin="8,0,0,0" Click="TabThemes_Click"/>
         </StackPanel>
 
         <Grid Grid.Row="1">
@@ -314,7 +342,7 @@
                     <Border Style="{StaticResource Card}">
                         <StackPanel>
                             <TextBlock Text="ИЗОБРАЖЕНИЕ И СЕТЬ" Style="{StaticResource SectionTitle}"/>
-                            <TextBlock Text="Разрешение" Foreground="#B9C3D3" FontSize="12" Margin="0,0,0,6"/>
+                            <TextBlock Text="Разрешение" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,6"/>
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -330,7 +358,7 @@
                                 <ToggleButton x:Name="BtnRes720p60" Grid.Column="4" Content="720p60"
                                               ToolTip="1280×720, 60 к/с" Style="{StaticResource PillToggle}" Click="BtnRes720p60_Click"/>
                             </Grid>
-                            <TextBlock Text="Кодек" Foreground="#B9C3D3" FontSize="12" Margin="0,12,0,6"/>
+                            <TextBlock Text="Кодек" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,12,0,6"/>
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -347,14 +375,14 @@
                             <CheckBox x:Name="AdaptiveCheck" Content="Адаптивный битрейт под Wi-Fi (авто-снижение при просадке)"
                                       Style="{StaticResource DarkCheck}" Margin="0,12,0,0" Click="AdaptiveCheck_Click"/>
                             <TextBlock Text="Смена разрешения/кодека применяется с переподключением к телефону."
-                                       Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,10,0,0"/>
+                                       Foreground="{DynamicResource MutedBrush}" FontSize="11.5" Margin="0,10,0,0"/>
                         </StackPanel>
                     </Border>
 
                     <Border Style="{StaticResource Card}">
                         <StackPanel>
                             <TextBlock Text="КАМЕРА И ЗЕРКАЛО" Style="{StaticResource SectionTitle}"/>
-                            <TextBlock Text="Камера при запуске" Foreground="#B9C3D3" FontSize="12" Margin="0,0,0,6"/>
+                            <TextBlock Text="Камера при запуске" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,6"/>
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -367,7 +395,7 @@
                                               Style="{StaticResource PillToggle}" Click="BtnDefBack_Click"/>
                             </Grid>
                             <TextBlock Text="Зеркало по умолчанию (при переключении камеры)"
-                                       Foreground="#B9C3D3" FontSize="12" Margin="0,12,0,2"/>
+                                       Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,12,0,2"/>
                             <StackPanel Orientation="Horizontal">
                                 <CheckBox x:Name="MirrorFrontCheck" Content="Фронтальная"
                                           Style="{StaticResource DarkCheck}" Click="MirrorDefault_Click"/>
@@ -384,7 +412,7 @@
                                       Style="{StaticResource DarkCheck}" Click="TrayCheck_Click"/>
                             <CheckBox x:Name="AutoStartCheck" Content="Автозапуск с Windows (свёрнутым в трей)"
                                       Style="{StaticResource DarkCheck}" Margin="0,8,14,0" Click="AutoStartCheck_Click"/>
-                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
                                        Margin="0,10,0,0" LineHeight="16"
                                        Text="Полный выход из приложения — «Выход» в меню значка в трее. Шторка: Ctrl+Alt+S (работает и когда окно свёрнуто). Снимок в буфер и переключение шторки также доступны из меню трея."/>
                         </StackPanel>
@@ -418,7 +446,7 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="46"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="X" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                                    <TextBlock Text="X" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
                                     <Slider x:Name="ClockXSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Value="2"
                                             ValueChanged="Overlay_Changed"/>
                                     <TextBlock x:Name="ClockXVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="2%"/>
@@ -429,7 +457,7 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="46"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Y" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                                    <TextBlock Text="Y" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
                                     <Slider x:Name="ClockYSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Value="2"
                                             ValueChanged="Overlay_Changed"/>
                                     <TextBlock x:Name="ClockYVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="2%"/>
@@ -471,7 +499,7 @@
                                     <TextBox x:Name="TitleBox" Grid.Column="1" Style="{StaticResource DarkBox}"
                                              TextChanged="Overlay_Changed"/>
                                 </Grid>
-                                <TextBlock Text="Положение блока (X/Y, % кадра)" Foreground="{StaticResource MutedBrush}"
+                                <TextBlock Text="Положение блока (X/Y, % кадра)" Foreground="{DynamicResource MutedBrush}"
                                            FontSize="11.5" Margin="0,10,0,2"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions>
@@ -479,7 +507,7 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="46"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="X" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                                    <TextBlock Text="X" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
                                     <Slider x:Name="NameXSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Value="2"
                                             ValueChanged="Overlay_Changed"/>
                                     <TextBlock x:Name="NameXVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="2%"/>
@@ -490,7 +518,7 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="46"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Y" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                                    <TextBlock Text="Y" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
                                     <Slider x:Name="NameYSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Value="70"
                                             ValueChanged="Overlay_Changed"/>
                                     <TextBlock x:Name="NameYVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="70%"/>
@@ -513,12 +541,12 @@
                                 <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                                     <Button x:Name="BtnPickFrame" Content="Выбрать PNG…" Style="{StaticResource PillButton}"
                                             Click="BtnPickFrame_Click"/>
-                                    <TextBlock x:Name="FrameFileText" Text="файл не выбран" Foreground="{StaticResource MutedBrush}"
+                                    <TextBlock x:Name="FrameFileText" Text="файл не выбран" Foreground="{DynamicResource MutedBrush}"
                                                FontSize="12" VerticalAlignment="Center" Margin="10,0,0,0"
                                                TextTrimming="CharacterEllipsis" MaxWidth="280"/>
                                 </StackPanel>
                                 <TextBlock Text="Своя рамка — PNG с прозрачностью, растягивается на весь кадр."
-                                           Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,6,0,0"/>
+                                           Foreground="{DynamicResource MutedBrush}" FontSize="11.5" Margin="0,6,0,0"/>
                             </StackPanel>
                         </Border>
 
@@ -531,7 +559,7 @@
                                               Margin="0,4,10,0" Click="Overlay_Changed"/>
                                     <Button x:Name="BtnPickWm" Content="Выбрать PNG…" Style="{StaticResource PillButton}"
                                             Padding="10,5" Click="BtnPickWm_Click"/>
-                                    <TextBlock x:Name="WmFileText" Text="файл не выбран" Foreground="{StaticResource MutedBrush}"
+                                    <TextBlock x:Name="WmFileText" Text="файл не выбран" Foreground="{DynamicResource MutedBrush}"
                                                FontSize="12" VerticalAlignment="Center" Margin="10,0,0,0"
                                                TextTrimming="CharacterEllipsis" MaxWidth="200"/>
                                 </StackPanel>
@@ -541,7 +569,7 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="46"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="X" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                                    <TextBlock Text="X" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
                                     <Slider x:Name="WmImageXSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Value="82"
                                             ValueChanged="Overlay_Changed"/>
                                     <TextBlock x:Name="WmImageXVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="82%"/>
@@ -552,7 +580,7 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="46"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Y" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                                    <TextBlock Text="Y" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
                                     <Slider x:Name="WmImageYSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Value="78"
                                             ValueChanged="Overlay_Changed"/>
                                     <TextBlock x:Name="WmImageYVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="78%"/>
@@ -563,13 +591,13 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="46"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Ширина" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}" FontSize="11.5"/>
+                                    <TextBlock Text="Ширина" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"/>
                                     <Slider x:Name="WmImageWidthSlider" Grid.Column="1" Style="{StaticResource PosSlider}"
                                             Minimum="3" Maximum="60" Value="15" ValueChanged="Overlay_Changed"/>
                                     <TextBlock x:Name="WmImageWidthVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="15%"/>
                                 </Grid>
 
-                                <Border Height="1" Background="{StaticResource CardBorder}" Margin="0,10,0,2"/>
+                                <Border Height="1" Background="{DynamicResource CardBorderBrush}" Margin="0,10,0,2"/>
                                 <Grid Margin="0,8,0,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
@@ -586,7 +614,7 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="46"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="X" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                                    <TextBlock Text="X" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
                                     <Slider x:Name="WmTextXSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Value="74"
                                             ValueChanged="Overlay_Changed"/>
                                     <TextBlock x:Name="WmTextXVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="74%"/>
@@ -597,7 +625,7 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="46"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Y" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}"/>
+                                    <TextBlock Text="Y" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
                                     <Slider x:Name="WmTextYSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Value="5"
                                             ValueChanged="Overlay_Changed"/>
                                     <TextBlock x:Name="WmTextYVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="5%"/>
@@ -618,7 +646,7 @@
 
                 <!-- Живой предпросмотр -->
                 <StackPanel Grid.Column="1" Margin="8,0,0,0">
-                    <Border Background="#04060A" BorderBrush="{StaticResource CardBorder}" BorderThickness="1"
+                    <Border Background="{DynamicResource PreviewBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
                             CornerRadius="10" ClipToBounds="True" Height="219">
                         <Grid>
                             <Image x:Name="PreviewImage" Stretch="Uniform"/>
@@ -626,12 +654,12 @@
                                        HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Grid>
                     </Border>
-                    <TextBlock Text="Предпросмотр — как в виртуальной камере (Discord)" Foreground="{StaticResource MutedBrush}"
+                    <TextBlock Text="Предпросмотр — как в виртуальной камере (Discord)" Foreground="{DynamicResource MutedBrush}"
                                FontSize="12" Margin="2,8,0,0"/>
-                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                    <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
                                Margin="2,8,0,0" LineHeight="16"
                                Text="Оверлеи рисуются на ПК поверх кадра и попадают в превью, виртуальную камеру и снимок. Изменения применяются сразу; при включённой шторке оверлеи не показываются."/>
-                    <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                    <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
                                Margin="2,8,0,0" LineHeight="16"
                                Text="Координаты X/Y — положение элемента в процентах от ширины/высоты кадра (0% — левый/верхний край)."/>
                 </StackPanel>
@@ -645,7 +673,7 @@
                             <TextBlock Text="ЭКОНОМИЯ БАТАРЕИ И ЗАЩИТА ОТ ПЕРЕГРЕВА" Style="{StaticResource SectionTitle}"/>
                             <CheckBox x:Name="PowerEnabledCheck" Content="Реагировать на низкий заряд и перегрев телефона"
                                       Style="{StaticResource DarkCheck}" Margin="0,2,0,0" Click="Power_Changed"/>
-                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
                                        Margin="0,8,0,0" LineHeight="16"
                                        Text="Телефон сообщает заряд, зарядку, температуру батареи и тепловой статус Android (нужна версия приложения на телефоне 1.4.0). Действия выполняются на ПК автоматически; когда заряд и температура восстановятся, обычный режим вернётся сам."/>
                         </StackPanel>
@@ -660,12 +688,12 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="56"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="Порог" VerticalAlignment="Center" Foreground="#B9C3D3" FontSize="12" Margin="0,0,10,0"/>
+                                <TextBlock Text="Порог" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,0,10,0"/>
                                 <Slider x:Name="LowBatterySlider" Grid.Column="1" Style="{StaticResource PosSlider}"
                                         Minimum="5" Maximum="50" TickFrequency="1" Value="20" ValueChanged="Power_Changed"/>
                                 <TextBlock x:Name="LowBatteryVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="20%"/>
                             </Grid>
-                            <TextBlock Text="Действие при низком заряде" Foreground="#B9C3D3" FontSize="12" Margin="0,10,0,6"/>
+                            <TextBlock Text="Действие при низком заряде" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,10,0,6"/>
                             <ComboBox x:Name="LowBatteryActionCombo" Style="{StaticResource DarkCombo}" SelectionChanged="Power_Changed">
                                 <ComboBoxItem Content="Только предупредить (показать предупреждение в окне)"/>
                                 <ComboBoxItem Content="Снизить качество: 720p30, H.264, 2.5 Мбит/с"/>
@@ -685,18 +713,18 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="56"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="Порог" VerticalAlignment="Center" Foreground="#B9C3D3" FontSize="12" Margin="0,0,10,0"/>
+                                <TextBlock Text="Порог" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,0,10,0"/>
                                 <Slider x:Name="OverheatSlider" Grid.Column="1" Style="{StaticResource PosSlider}"
                                         Minimum="35" Maximum="60" TickFrequency="1" Value="43" ValueChanged="Power_Changed"/>
                                 <TextBlock x:Name="OverheatVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="43 °C"/>
                             </Grid>
-                            <TextBlock Text="Действие при перегреве" Foreground="#B9C3D3" FontSize="12" Margin="0,10,0,6"/>
+                            <TextBlock Text="Действие при перегреве" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,10,0,6"/>
                             <ComboBox x:Name="OverheatActionCombo" Style="{StaticResource DarkCombo}" SelectionChanged="Power_Changed">
                                 <ComboBoxItem Content="Только предупредить (показать предупреждение в окне)"/>
                                 <ComboBoxItem Content="Снизить качество: 720p30, H.264, 2.5 Мбит/с"/>
                                 <ComboBoxItem Content="Приостановить трансляцию (камера и микрофон выключаются)"/>
                             </ComboBox>
-                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
                                        Margin="0,10,0,0" LineHeight="16"
                                        Text="Перегрев определяется по температуре батареи выше порога или по тепловому статусу Android «сильный перегрев» и выше. «Снизить качество» переподключает поток в 720p30 H.264 (2.5 Мбит/с) с возвратом к вашим настройкам после восстановления. «Приостановить» выключает камеру и микрофон на телефоне (команда set_paused), соединение сохраняется."/>
                         </StackPanel>
@@ -705,9 +733,9 @@
                     <Border Style="{StaticResource Card}">
                         <StackPanel>
                             <TextBlock Text="СОСТОЯНИЕ ТЕЛЕФОНА СЕЙЧАС" Style="{StaticResource SectionTitle}"/>
-                            <TextBlock x:Name="PowerMonitorText" TextWrapping="Wrap" Foreground="#E8ECF2" FontSize="13"
+                            <TextBlock x:Name="PowerMonitorText" TextWrapping="Wrap" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="13"
                                        LineHeight="20" Text="Нет данных: телефон не подключён."/>
-                            <TextBlock x:Name="PowerModeText" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="12"
+                            <TextBlock x:Name="PowerModeText" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="12"
                                        Margin="0,6,0,0" LineHeight="17" Text=""/>
                         </StackPanel>
                     </Border>
@@ -720,11 +748,11 @@
                     <Border Style="{StaticResource Card}">
                         <StackPanel>
                             <TextBlock Text="ВИРТУАЛЬНЫЙ МИКРОФОН «WiFiCam Virtual Microphone»" Style="{StaticResource SectionTitle}"/>
-                            <TextBlock TextWrapping="Wrap" Foreground="#B9C3D3" FontSize="12" LineHeight="17" Margin="0,0,0,10"
+                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" LineHeight="17" Margin="0,0,0,10"
                                        Text="Звук с микрофона телефона кодируется в AAC-LC (48 кГц, моно, 64 кбит/с), идёт по тому же TCP-соединению и отдаётся на ПК как аудио-устройство DirectShow «WiFiCam Virtual Microphone». Оно доступно DirectShow-приложениям (ffmpeg и др.)."/>
                             <CheckBox x:Name="AudioEnabledCheck" Content="Передавать звук с телефона"
                                       Style="{StaticResource DarkCheck}" Margin="0,0,14,0" Click="Sound_Changed"/>
-                            <TextBlock Text="Источник звука" Foreground="#B9C3D3" FontSize="12" Margin="0,10,0,6"/>
+                            <TextBlock Text="Источник звука" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,10,0,6"/>
                             <ComboBox x:Name="AudioSourceCombo" Style="{StaticResource DarkCombo}" SelectionChanged="Sound_Changed">
                                 <ComboBoxItem Content="Микрофон телефона"/>
                                 <ComboBoxItem Content="Микрофон + системный звук телефона (Android 10+, нужно разрешение на телефоне)"/>
@@ -736,12 +764,12 @@
                                 </Grid.ColumnDefinitions>
                                 <ToggleButton x:Name="MuteToggle" Content="Mute — выключить микрофон"
                                               Style="{StaticResource PillToggle}" MinWidth="220" Click="Sound_Changed"/>
-                                <TextBlock x:Name="AudioLevelDbText" Grid.Column="1" Text="−∞ дБ" Foreground="#E8ECF2"
+                                <TextBlock x:Name="AudioLevelDbText" Grid.Column="1" Text="−∞ дБ" Foreground="{DynamicResource TextPrimaryBrush}"
                                            FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"
                                            HorizontalAlignment="Right" TextAlignment="Right" Margin="10,0,0,0"/>
                             </Grid>
                             <ProgressBar x:Name="AudioLevelBar" Style="{StaticResource LevelBar}" Margin="0,10,0,0" Value="0"/>
-                            <TextBlock x:Name="AudioStatusText" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                            <TextBlock x:Name="AudioStatusText" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
                                        Margin="0,10,0,0" LineHeight="16" Text=""/>
                         </StackPanel>
                     </Border>
@@ -749,11 +777,11 @@
                     <Border Style="{StaticResource Card}">
                         <StackPanel>
                             <TextBlock Text="ГДЕ ВЫБРАТЬ МИКРОФОН" Style="{StaticResource SectionTitle}"/>
-                            <TextBlock TextWrapping="Wrap" Foreground="#B9C3D3" FontSize="12" LineHeight="18"
+                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" LineHeight="18"
                                        Text="DirectShow-приложения (ffmpeg, OBS через DirectShow-источник и др.) видят «WiFiCam Virtual Microphone». Discord и браузеры на Chromium перечисляют только системные микрофоны Windows (WASAPI), поэтому в списке микрофонов Discord это устройство не появится без отдельного виртуального аудиодрайвера (например, VB-CABLE). Видео в Discord работает как обычно — через «WiFiCam Virtual Camera»."/>
-                            <TextBlock x:Name="MicRegistrationText" TextWrapping="Wrap" Foreground="#F0B43C" FontSize="12"
+                            <TextBlock x:Name="MicRegistrationText" TextWrapping="Wrap" Foreground="{DynamicResource WarningBrush}" FontSize="12"
                                        Margin="0,8,0,0" LineHeight="17" Text=""/>
-                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
                                        Margin="0,8,0,0" LineHeight="16"
                                        Text="Mute выключает микрофон на телефоне (экономия батареи) и мгновенно замолкает виртуальный микрофон на ПК. Источник «микрофон + системный звук» требует на телефоне разрешения Android на захват звука; без разрешения используется только микрофон."/>
                         </StackPanel>
@@ -775,16 +803,16 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
-                                    <TextBlock Text="Версия программы" Foreground="{StaticResource MutedBrush}" FontSize="11.5"/>
-                                    <TextBlock x:Name="AppVersionText" Text="1.4.0" Foreground="#E8ECF2" FontSize="20"
+                                    <TextBlock Text="Версия программы" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"/>
+                                    <TextBlock x:Name="AppVersionText" Text="1.4.0" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="20"
                                                FontWeight="SemiBold" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <Button x:Name="BtnCheckUpdates" Grid.Column="1" Content="Проверить обновления"
                                         Style="{StaticResource PillButton}" VerticalAlignment="Center" Click="BtnCheckUpdates_Click"/>
                             </Grid>
-                            <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" Foreground="#B9C3D3" FontSize="12.5"
+                            <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12.5"
                                        Margin="0,12,0,0" LineHeight="18" Text=""/>
-                            <TextBlock x:Name="UpdateLink" TextWrapping="Wrap" Foreground="#6FA8FF" FontSize="12.5"
+                            <TextBlock x:Name="UpdateLink" TextWrapping="Wrap" Foreground="{DynamicResource LinkBrush}" FontSize="12.5"
                                        Margin="0,6,0,0" Cursor="Hand" Visibility="Collapsed" Text="Открыть релиз на GitHub →"
                                        MouseLeftButtonUp="UpdateLink_Click"/>
                         </StackPanel>
@@ -793,9 +821,9 @@
                     <Border Style="{StaticResource Card}">
                         <StackPanel>
                             <TextBlock Text="GITHUB" Style="{StaticResource SectionTitle}"/>
-                            <TextBlock x:Name="GitHubLink" Cursor="Hand" Foreground="#6FA8FF" FontSize="14"
+                            <TextBlock x:Name="GitHubLink" Cursor="Hand" Foreground="{DynamicResource LinkBrush}" FontSize="14"
                                        Text="github.com/REDiKAN/WiFiCam" MouseLeftButtonUp="GitHubLink_Click"/>
-                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
                                        Margin="0,8,0,0" LineHeight="16"
                                        Text="Исходный код, релизы и история изменений. Автообновление проверяет последний релиз на GitHub и сообщает о новой версии; скачивание и установка выполняются из релиза (ZIP для Windows, APK для Android)."/>
                         </StackPanel>
@@ -809,13 +837,28 @@
                     <Border Style="{StaticResource Card}">
                         <StackPanel>
                             <TextBlock Text="ЯЗЫК ИНТЕРФЕЙСА" Style="{StaticResource SectionTitle}"/>
-                            <TextBlock Text="Язык" Foreground="#B9C3D3" FontSize="12" Margin="0,0,0,6"/>
+                            <TextBlock Text="Язык" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,6"/>
                             <ComboBox x:Name="LanguageCombo" Style="{StaticResource DarkCombo}" SelectionChanged="Language_Changed">
                                 <ComboBoxItem Content="Русский"/>
                             </ComboBox>
-                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
                                        Margin="0,10,0,0" LineHeight="16"
                                        Text="Сейчас доступен только русский язык. Выбор языка сохраняется в настройках; другие языки можно добавить позже."/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- ============================ Вкладка «Темы» ============================ -->
+            <ScrollViewer x:Name="ThemesPanelScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <StackPanel MaxWidth="880" HorizontalAlignment="Left">
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="ТЕМА ОФОРМЛЕНИЯ" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12"
+                                       LineHeight="17"
+                                       Text="Выберите цветовую схему интерфейса. Тема применяется сразу ко всем окнам и сохраняется в настройках."/>
+                            <WrapPanel x:Name="ThemesWrap" Margin="0,12,0,0"/>
                         </StackPanel>
                     </Border>
                 </StackPanel>

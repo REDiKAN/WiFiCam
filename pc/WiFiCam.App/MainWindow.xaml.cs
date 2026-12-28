@@ -60,9 +60,11 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
-        InitializeComponent();
-
         _settings = _settingsService.Load();
+        ThemeManager.Apply(_settings.Theme);
+        InitializeComponent();
+        SourceInitialized += (_, _) => ThemeManager.ApplyTitleBar(this);
+
         _selectedCamera = _settings.DefaultCamera;
         _activeCamera = _selectedCamera;
         _targetId = _settings.LastPhoneId;

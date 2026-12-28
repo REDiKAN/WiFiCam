@@ -5,6 +5,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using WiFiCam.Models;
+using WiFiCam.Services;
 
 namespace WiFiCam;
 
@@ -14,7 +15,7 @@ public partial class MainWindow
     private const string ExposureUnsupportedText = "не поддерживается";
     private const double DefaultExposureStep = 0.1;
 
-    private static readonly Brush ExposureValueBrush = Freeze(new SolidColorBrush(Color.FromRgb(0xDC, 0xE3, 0xEE)));
+    private static Brush ExposureValueBrush => ThemeManager.Brush("TextButtonBrush");
 
     private bool _exposureSupported;
     private double _exposureMin;

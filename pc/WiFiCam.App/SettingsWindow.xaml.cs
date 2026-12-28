@@ -8,6 +8,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using WiFiCam.Models;
+using WiFiCam.Services;
 
 namespace WiFiCam;
 
@@ -17,14 +18,8 @@ public partial class SettingsWindow : Window
     private const int PreviewW = 384;
     private const int PreviewH = 216;
 
-    private static readonly Brush OkBrush = Freeze(new SolidColorBrush(Color.FromRgb(0x3F, 0xD1, 0x8A)));
-    private static readonly Brush WarnBrush = Freeze(new SolidColorBrush(Color.FromRgb(0xF0, 0xB4, 0x3C)));
-
-    private static Brush Freeze(Brush b)
-    {
-        b.Freeze();
-        return b;
-    }
+    private static Brush OkBrush => ThemeManager.Brush("SuccessBrush");
+    private static Brush WarnBrush => ThemeManager.Brush("WarningBrush");
 
     private readonly MainWindow _main;
     private readonly WriteableBitmap _previewBitmap;
@@ -48,6 +43,8 @@ public partial class SettingsWindow : Window
         PreviewImage.Source = _previewBitmap;
 
         _main.UpdateStateChanged += OnUpdateStateChanged;
+        ThemeManager.ThemeChanged += OnThemeChanged;
+        SourceInitialized += (_, _) => ThemeManager.ApplyTitleBar(this);
 
         LoadGeneralFromSettings();
         LoadOverlayFromSettings();
@@ -72,6 +69,7 @@ public partial class SettingsWindow : Window
             _previewTimer.Stop();
             _statusTimer.Stop();
             _main.UpdateStateChanged -= OnUpdateStateChanged;
+            ThemeManager.ThemeChanged -= OnThemeChanged;
         };
     }
 
@@ -85,6 +83,7 @@ public partial class SettingsWindow : Window
         TabSound.IsChecked = tab == "sound";
         TabUpdates.IsChecked = tab == "updates";
         TabLocale.IsChecked = tab == "locale";
+        TabThemes.IsChecked = tab == "themes";
 
         GeneralPanel.Visibility = tab == "general" ? Visibility.Visible : Visibility.Collapsed;
         OverlayPanel.Visibility = tab == "overlay" ? Visibility.Visible : Visibility.Collapsed;
@@ -92,6 +91,7 @@ public partial class SettingsWindow : Window
         SoundPanel.Visibility = tab == "sound" ? Visibility.Visible : Visibility.Collapsed;
         UpdatesPanel.Visibility = tab == "updates" ? Visibility.Visible : Visibility.Collapsed;
         LocalePanel.Visibility = tab == "locale" ? Visibility.Visible : Visibility.Collapsed;
+        ThemesPanelScroll.Visibility = tab == "themes" ? Visibility.Visible : Visibility.Collapsed;
 
         if (tab == "overlay")
         {
@@ -110,6 +110,10 @@ public partial class SettingsWindow : Window
         {
             RefreshUpdatesUi();
         }
+        else if (tab == "themes")
+        {
+            BuildThemeCards();
+        }
     }
 
     private void TabGeneral_Click(object sender, RoutedEventArgs e) => SelectTab("general");
@@ -118,6 +122,7 @@ public partial class SettingsWindow : Window
     private void TabSound_Click(object sender, RoutedEventArgs e) => SelectTab("sound");
     private void TabUpdates_Click(object sender, RoutedEventArgs e) => SelectTab("updates");
     private void TabLocale_Click(object sender, RoutedEventArgs e) => SelectTab("locale");
+    private void TabThemes_Click(object sender, RoutedEventArgs e) => SelectTab("themes");
     private void CloseBtn_Click(object sender, RoutedEventArgs e) => Close();
 
     // ============================================================ вкладка «Общие»
@@ -535,6 +540,161 @@ public partial class SettingsWindow : Window
     {
         if (_loading) return;
         _main.UpdateLanguage("ru");
+    }
+
+    // ============================================================ вкладка «Темы»
+
+    private void BuildThemeCards()
+    {
+        ThemesWrap.Children.Clear();
+        string current = ThemeManager.Normalize(S.Theme);
+        foreach (var t in ThemeManager.Themes)
+        {
+            bool selected = t.Id == current;
+            var btn = new Button
+            {
+                Style = (Style)FindResource("ThemeCardButton"),
+                Tag = t.Id,
+                ToolTip = t.Description
+            };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(btn, "ThemeCard_" + t.Id);
+            System.Windows.Automation.AutomationProperties.SetName(btn, t.Name);
+            if (selected)
+            {
+                btn.BorderBrush = ThemeManager.Brush("AccentBrush");
+                btn.BorderThickness = new Thickness(2);
+                btn.Padding = new Thickness(11);
+            }
+            btn.Click += ThemeCard_Click;
+            btn.Content = BuildThemeCardContent(t, selected);
+            ThemesWrap.Children.Add(btn);
+        }
+    }
+
+    private void ThemeCard_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is string id)
+            _main.UpdateTheme(id);
+    }
+
+    private void OnThemeChanged(string themeId)
+    {
+        if (_closed) return;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (!_closed && ThemesPanelScroll.Visibility == Visibility.Visible)
+                BuildThemeCards();
+        }));
+    }
+
+    private static Color ThemeColor(ThemeInfo t, string key, string fallback)
+    {
+        string hex = t.Palette.TryGetValue(key, out var h) ? h : fallback;
+        try { return (Color)ColorConverter.ConvertFromString(hex)!; }
+        catch { return Colors.Gray; }
+    }
+
+    private static SolidColorBrush ThemeBrush(ThemeInfo t, string key, string fallback, double opacity = 1.0)
+    {
+        return new SolidColorBrush(ThemeColor(t, key, fallback)) { Opacity = opacity };
+    }
+
+    /// <summary>Мини-превью темы: фон окна, боковая панель-карточка, акцентная кнопка и строки текста.</summary>
+    private static UIElement BuildThemeCardContent(ThemeInfo t, bool selected)
+    {
+        var root = new StackPanel();
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var sidePanel = new StackPanel { Margin = new Thickness(8, 10, 8, 0) };
+        sidePanel.Children.Add(new Border
+        {
+            Height = 7, Width = 44, CornerRadius = new CornerRadius(3.5), HorizontalAlignment = HorizontalAlignment.Left,
+            Background = ThemeBrush(t, "AccentBrush", "#3B7BFF")
+        });
+        sidePanel.Children.Add(new Border
+        {
+            Height = 6, Width = 36, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 7, 0, 0), Background = ThemeBrush(t, "TextSecondaryBrush", "#B9C3D3", 0.85)
+        });
+        sidePanel.Children.Add(new Border
+        {
+            Height = 6, Width = 42, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 6, 0, 0), Background = ThemeBrush(t, "MutedBrush", "#8B95A7", 0.75)
+        });
+        var side = new Border
+        {
+            Background = ThemeBrush(t, "CardBgBrush", "#161B24"),
+            BorderBrush = ThemeBrush(t, "CardBorderBrush", "#242C3A"),
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Child = sidePanel
+        };
+        Grid.SetColumn(side, 0);
+        grid.Children.Add(side);
+
+        var main = new Grid { Margin = new Thickness(12, 9, 10, 10) };
+        main.Children.Add(new Border
+        {
+            Height = 19, Width = 86, CornerRadius = new CornerRadius(6),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+            Background = ThemeBrush(t, "AccentBrush", "#3B7BFF")
+        });
+        var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom };
+        lines.Children.Add(new Border
+        {
+            Height = 8, Width = 128, CornerRadius = new CornerRadius(4), HorizontalAlignment = HorizontalAlignment.Left,
+            Background = ThemeBrush(t, "TextPrimaryBrush", "#E8ECF2", 0.9)
+        });
+        lines.Children.Add(new Border
+        {
+            Height = 6, Width = 88, CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 6, 0, 0), Background = ThemeBrush(t, "TextSecondaryBrush", "#B9C3D3", 0.8)
+        });
+        main.Children.Add(lines);
+        Grid.SetColumn(main, 1);
+        grid.Children.Add(main);
+
+        var preview = new Border
+        {
+            Height = 68,
+            CornerRadius = new CornerRadius(8),
+            Background = ThemeBrush(t, "WindowBgBrush", "#0E1117"),
+            BorderBrush = ThemeBrush(t, "CardBorderBrush", "#242C3A"),
+            BorderThickness = new Thickness(1),
+            ClipToBounds = true,
+            Child = grid
+        };
+        root.Children.Add(preview);
+
+        root.Children.Add(new TextBlock
+        {
+            Text = t.Name,
+            FontSize = 13.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = ThemeManager.Brush("TextPrimaryBrush"),
+            Margin = new Thickness(0, 9, 0, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        root.Children.Add(new TextBlock
+        {
+            Text = t.Description,
+            FontSize = 11.5,
+            Foreground = ThemeManager.Brush("MutedBrush"),
+            Margin = new Thickness(0, 3, 0, 0),
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 15
+        });
+        root.Children.Add(new TextBlock
+        {
+            Text = selected ? "✓ Выбрана" : "Нажмите, чтобы применить",
+            FontSize = 11.5,
+            FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
+            Foreground = selected ? ThemeManager.Brush("LinkBrush") : ThemeManager.Brush("MutedBrush"),
+            Margin = new Thickness(0, 8, 0, 0)
+        });
+        return root;
     }
 
     // ============================================================ живой предпросмотр и таймеры

@@ -66,6 +66,9 @@ public sealed class AppSettings
     /// <summary>Язык интерфейса (пока только "ru").</summary>
     public string Language { get; set; } = "ru";
 
+    /// <summary>Тема интерфейса: dark | corp-blue | mono | sand | mint | lavender (см. ThemeManager).</summary>
+    public string Theme { get; set; } = "dark";
+
     public string? LastPhoneId { get; set; }
     public string? LastPhoneName { get; set; }
 
@@ -83,6 +86,8 @@ public sealed class AppSettings
         OverheatAction = NormalizeAction(OverheatAction);
         AudioSource = AudioSource == "mic_system" ? "mic_system" : "mic";
         Language = "ru";
+        if (Theme != "corp-blue" && Theme != "mono" && Theme != "sand" && Theme != "mint" && Theme != "lavender")
+            Theme = "dark";
     }
 
     private static string NormalizeAction(string? action) =>
