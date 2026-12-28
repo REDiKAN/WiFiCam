@@ -30,6 +30,9 @@ public sealed class SignalgramSettings
     /// <summary>Полупрозрачная тёмная подложка под сигналограммой (false — рисовать без фона).</summary>
     public bool Backdrop { get; set; } = true;
 
+    /// <summary>Цвета сигналограммы для каждого пресета (спектр, волна, пульс).</summary>
+    public SignalgramColors Colors { get; set; } = new();
+
     public void Normalize()
     {
         MicDeviceName = (MicDeviceName ?? "").Trim();
@@ -38,6 +41,8 @@ public sealed class SignalgramSettings
         Y = ClampPct(Y, 84);
         Size = double.IsFinite(Size) ? Math.Clamp(Size, 5, 100) : 35;
         Rotation = double.IsFinite(Rotation) ? ((Rotation % 360) + 360) % 360 : 0;
+        Colors ??= new SignalgramColors();
+        Colors.Normalize();
     }
 
     private static double ClampPct(double v, double fallback) => double.IsFinite(v) ? Math.Clamp(v, 0, 100) : fallback;
@@ -45,6 +50,7 @@ public sealed class SignalgramSettings
     public SignalgramSettings Clone()
     {
         var c = (SignalgramSettings)MemberwiseClone();
+        c.Colors = (Colors ?? new SignalgramColors()).Clone();
         c.Normalize();
         return c;
     }
@@ -52,5 +58,6 @@ public sealed class SignalgramSettings
     public bool SameAs(SignalgramSettings other) =>
         Enabled == other.Enabled && MicDeviceName == other.MicDeviceName && Preset == other.Preset &&
         X == other.X && Y == other.Y && Size == other.Size && Rotation == other.Rotation &&
-        Backdrop == other.Backdrop;
+        Backdrop == other.Backdrop &&
+        (Colors ?? new SignalgramColors()).SameAs(other.Colors ?? new SignalgramColors());
 }

@@ -25,6 +25,8 @@ public sealed class OverlaySignalgramRenderer : IDisposable
     private string _preset = "";
     private double _x, _y, _size, _rot;
     private bool _backdrop = true;
+    private SignalgramColors _colors = new();
+    private string _colorsKey = "";
     private long _lastDrawMs;
     private volatile bool _force = true;
 
@@ -45,13 +47,15 @@ public sealed class OverlaySignalgramRenderer : IDisposable
         double size = double.IsFinite(cfg.Size) ? Math.Clamp(cfg.Size, 5, 100) : 35;
         double rot = double.IsFinite(cfg.Rotation) ? ((cfg.Rotation % 360) + 360) % 360 : 0;
         bool backdrop = cfg.Backdrop;
+        var colors = (cfg.Colors ?? new SignalgramColors()).Clone();
+        string colorsKey = colors.Key;
 
         bool force = _force;
         if (force) _force = false;
         long now = Environment.TickCount64;
         bool same = !force && _hasCfg && _canvas != null && _w == w && _h == h &&
                     _preset == preset && _x == x && _y == y && _size == size && _rot == rot &&
-                    _backdrop == backdrop;
+                    _backdrop == backdrop && _colorsKey == colorsKey;
 
         if (!same)
         {
@@ -64,11 +68,13 @@ public sealed class OverlaySignalgramRenderer : IDisposable
             _size = size;
             _rot = rot;
             _backdrop = backdrop;
+            _colors = colors;
+            _colorsKey = colorsKey;
             _lastDrawMs = now;
             try
             {
                 EnsureSurface(w, h);
-                Redraw(w, h, preset, x, y, size, rot, backdrop, meter);
+                Redraw(w, h, preset, x, y, size, rot, backdrop, colors, meter);
             }
             catch (Exception ex)
             {
@@ -81,7 +87,7 @@ public sealed class OverlaySignalgramRenderer : IDisposable
             _lastDrawMs = now;
             try
             {
-                Redraw(w, h, preset, x, y, size, rot, backdrop, meter);
+                Redraw(w, h, preset, x, y, size, rot, backdrop, colors, meter);
             }
             catch (Exception ex)
             {
@@ -109,14 +115,15 @@ public sealed class OverlaySignalgramRenderer : IDisposable
         _boxStride = 0;
     }
 
-    private void Redraw(int w, int h, string preset, double x, double y, double size, double rot, bool backdrop, MicrophoneMeter? meter)
+    private void Redraw(int w, int h, string preset, double x, double y, double size, double rot, bool backdrop,
+        SignalgramColors colors, MicrophoneMeter? meter)
     {
         var g = _g;
         var canvas = _canvas;
         if (g == null || canvas == null) return;
 
         g.Clear(Color.Transparent);
-        _painter.Draw(g, w, h, preset, x, y, size, rot, meter, backdrop);
+        _painter.Draw(g, w, h, preset, x, y, size, rot, meter, backdrop, colors);
         g.Flush(FlushIntention.Sync);
 
         var bounds = SignalgramPainter.ComputeBounds(w, h, preset, x, y, size, rot);

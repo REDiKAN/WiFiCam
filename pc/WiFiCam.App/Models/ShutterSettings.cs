@@ -48,6 +48,9 @@ public sealed class ShutterSettings
     /// <summary>Полупрозрачная тёмная подложка под сигналограммой (false — рисовать без фона).</summary>
     public bool SignalgramBackdrop { get; set; } = true;
 
+    /// <summary>Цвета сигналограммы для каждого пресета (спектр, волна, пульс).</summary>
+    public SignalgramColors Colors { get; set; } = new();
+
     /// <summary>Есть ли на шторке что-то кроме чёрного кадра (по этим данным прячется бейдж на превью).</summary>
     [JsonIgnore]
     public bool HasContent =>
@@ -68,6 +71,8 @@ public sealed class ShutterSettings
         SignalgramRotation = double.IsFinite(SignalgramRotation)
             ? ((SignalgramRotation % 360) + 360) % 360
             : 0;
+        Colors ??= new SignalgramColors();
+        Colors.Normalize();
     }
 
     private static double ClampPct(double v, double fallback) => double.IsFinite(v) ? Math.Clamp(v, 0, 100) : fallback;
@@ -75,6 +80,7 @@ public sealed class ShutterSettings
     public ShutterSettings Clone()
     {
         var c = (ShutterSettings)MemberwiseClone();
+        c.Colors = (Colors ?? new SignalgramColors()).Clone();
         c.Normalize();
         return c;
     }
@@ -85,5 +91,6 @@ public sealed class ShutterSettings
         ShowSignalgram == other.ShowSignalgram && MicDeviceName == other.MicDeviceName &&
         SignalgramPreset == other.SignalgramPreset && SignalgramX == other.SignalgramX &&
         SignalgramY == other.SignalgramY && SignalgramSize == other.SignalgramSize &&
-        SignalgramRotation == other.SignalgramRotation && SignalgramBackdrop == other.SignalgramBackdrop;
+        SignalgramRotation == other.SignalgramRotation && SignalgramBackdrop == other.SignalgramBackdrop &&
+        (Colors ?? new SignalgramColors()).SameAs(other.Colors ?? new SignalgramColors());
 }

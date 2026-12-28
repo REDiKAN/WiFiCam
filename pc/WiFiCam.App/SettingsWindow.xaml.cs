@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -31,6 +33,8 @@ public partial class SettingsWindow : Window
     private string _framePath = "";
     private string _wmImagePath = "";
     private string _shutterBgPath = "";
+    private SignalgramColors _shutterColors = new();
+    private SignalgramColors _voiceColors = new();
     private long _lastPreviewFrameId = -1;
     private bool _noSignalShown;
     private bool _closed;
@@ -434,9 +438,11 @@ public partial class SettingsWindow : Window
         SigPresetBars.IsChecked = sh.SignalgramPreset == "bars";
         SigPresetWave.IsChecked = sh.SignalgramPreset == "wave";
         SigPresetPulse.IsChecked = sh.SignalgramPreset == "pulse";
+        _shutterColors = (sh.Colors ?? new SignalgramColors()).Clone();
         RefreshMicList(sh.MicDeviceName);
         UpdateShutterFileText();
         UpdateShutterValueLabels();
+        UpdateShutterColorUi();
     }
 
     private void UpdateShutterValueLabels()
@@ -505,8 +511,10 @@ public partial class SettingsWindow : Window
         VoicePresetBars.IsChecked = sg.Preset == "bars";
         VoicePresetWave.IsChecked = sg.Preset == "wave";
         VoicePresetPulse.IsChecked = sg.Preset == "pulse";
+        _voiceColors = (sg.Colors ?? new SignalgramColors()).Clone();
         RefreshVoiceMicList(sg.MicDeviceName);
         UpdateVoiceValueLabels();
+        UpdateVoiceColorUi();
     }
 
     private void UpdateVoiceValueLabels()
@@ -543,6 +551,7 @@ public partial class SettingsWindow : Window
         {
             _loading = prev;
         }
+        UpdateVoiceColorUi();
         ApplySignalgram();
     }
 
@@ -571,7 +580,8 @@ public partial class SettingsWindow : Window
             Y = VoiceYSlider.Value,
             Size = VoiceSizeSlider.Value,
             Rotation = VoiceRotSlider.Value,
-            Backdrop = VoiceBackdropCheck.IsChecked == true
+            Backdrop = VoiceBackdropCheck.IsChecked == true,
+            Colors = _voiceColors.Clone()
         };
         sg.Normalize();
         return sg;
@@ -610,7 +620,8 @@ public partial class SettingsWindow : Window
                     SignalgramY = cfg.Y,
                     SignalgramSize = cfg.Size,
                     SignalgramRotation = cfg.Rotation,
-                    SignalgramBackdrop = cfg.Backdrop
+                    SignalgramBackdrop = cfg.Backdrop,
+                    Colors = cfg.Colors.Clone()
                 };
                 sh.Normalize();
                 _voiceFallbackPreview.RenderBgra(_previewBitmap.BackBuffer, _previewBitmap.BackBufferStride,
@@ -639,6 +650,7 @@ public partial class SettingsWindow : Window
         {
             _loading = prev;
         }
+        UpdateShutterColorUi();
         ApplyShutter();
     }
 
@@ -680,7 +692,8 @@ public partial class SettingsWindow : Window
             SignalgramY = SigYSlider.Value,
             SignalgramSize = SigSizeSlider.Value,
             SignalgramRotation = SigRotSlider.Value,
-            SignalgramBackdrop = ShutterSigBackdropCheck.IsChecked == true
+            SignalgramBackdrop = ShutterSigBackdropCheck.IsChecked == true,
+            Colors = _shutterColors.Clone()
         };
         sh.Normalize();
         return sh;
@@ -997,6 +1010,8 @@ public partial class SettingsWindow : Window
             RefreshUpdatesUi();
             UpdateOverlayValueLabels();
             UpdateShutterFileText();
+            UpdateShutterColorUi();
+            UpdateVoiceColorUi();
             RefreshMicList(SelectedMicName.Length > 0 ? SelectedMicName : S.Shutter.MicDeviceName);
             RefreshVoiceMicList(SelectedVoiceMicName.Length > 0 ? SelectedVoiceMicName : S.Signalgram.MicDeviceName);
             if (ShutterPanel.Visibility == Visibility.Visible) RenderShutterPreview();
@@ -1158,6 +1173,119 @@ public partial class SettingsWindow : Window
             Margin = new Thickness(0, 8, 0, 0)
         });
         return root;
+    }
+
+    // ============================================================ цвета сигналограммы (шторка и видео)
+
+    private static string PresetKeyFromToggles(ToggleButton bars, ToggleButton wave, ToggleButton pulse) =>
+        wave.IsChecked == true ? "wave" : pulse.IsChecked == true ? "pulse" : "bars";
+
+    private static string GetPresetColor(SignalgramColors c, string preset, bool second) => preset switch
+    {
+        "wave" => second ? c.WaveGlow : c.WaveLine,
+        "pulse" => second ? c.PulseSecondary : c.PulsePrimary,
+        _ => second ? c.SpectrumBottom : c.SpectrumTop
+    };
+
+    private static void SetPresetColor(SignalgramColors c, string preset, bool second, string hex)
+    {
+        switch (preset)
+        {
+            case "wave":
+                if (second) c.WaveGlow = hex; else c.WaveLine = hex;
+                break;
+            case "pulse":
+                if (second) c.PulseSecondary = hex; else c.PulsePrimary = hex;
+                break;
+            default:
+                if (second) c.SpectrumBottom = hex; else c.SpectrumTop = hex;
+                break;
+        }
+    }
+
+    private static (string First, string Second) PresetColorLabels(string preset)
+    {
+        if (preset == "wave") return ("Цвет волны", "Цвет свечения");
+        if (preset == "pulse") return ("Цвет 1", "Цвет 2");
+        return ("Верхний цвет", "Нижний цвет");
+    }
+
+    private static void StyleColorButton(Button btn, string hex)
+    {
+        string s = (hex ?? "").Trim().TrimStart('#');
+        uint v = 0;
+        uint.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out v);
+        byte r = (byte)((v >> 16) & 0xFF), g = (byte)((v >> 8) & 0xFF), b = (byte)(v & 0xFF);
+        btn.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(r, g, b));
+        double lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+        btn.Foreground = new SolidColorBrush(lum > 0.6 ? System.Windows.Media.Colors.Black : System.Windows.Media.Colors.White);
+        btn.Content = "#" + s.ToUpperInvariant();
+    }
+
+    private void UpdateShutterColorUi()
+    {
+        if (SigColor1Btn == null) return;
+        string preset = PresetKeyFromToggles(SigPresetBars, SigPresetWave, SigPresetPulse);
+        var labels = PresetColorLabels(preset);
+        SigColor1Label.Text = Loc.T(labels.First);
+        SigColor2Label.Text = Loc.T(labels.Second);
+        StyleColorButton(SigColor1Btn, GetPresetColor(_shutterColors, preset, false));
+        StyleColorButton(SigColor2Btn, GetPresetColor(_shutterColors, preset, true));
+    }
+
+    private void UpdateVoiceColorUi()
+    {
+        if (VoiceColor1Btn == null) return;
+        string preset = PresetKeyFromToggles(VoicePresetBars, VoicePresetWave, VoicePresetPulse);
+        var labels = PresetColorLabels(preset);
+        VoiceColor1Label.Text = Loc.T(labels.First);
+        VoiceColor2Label.Text = Loc.T(labels.Second);
+        StyleColorButton(VoiceColor1Btn, GetPresetColor(_voiceColors, preset, false));
+        StyleColorButton(VoiceColor2Btn, GetPresetColor(_voiceColors, preset, true));
+    }
+
+    private static System.Drawing.Color ParseDrawingColor(string? hex)
+    {
+        string s = (hex ?? "").Trim().TrimStart('#');
+        if (s.Length == 6 && uint.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint v))
+            return System.Drawing.Color.FromArgb(255, (int)((v >> 16) & 0xFF), (int)((v >> 8) & 0xFF), (int)(v & 0xFF));
+        return System.Drawing.Color.FromArgb(255, 176, 150, 255);
+    }
+
+    private string? PickColor(string currentHex)
+    {
+        using var dlg = new System.Windows.Forms.ColorDialog
+        {
+            FullOpen = true,
+            AnyColor = true,
+            Color = ParseDrawingColor(currentHex)
+        };
+        if (dlg.ShowDialog() != System.Windows.Forms.DialogResult.OK) return null;
+        return $"#{dlg.Color.R:X2}{dlg.Color.G:X2}{dlg.Color.B:X2}";
+    }
+
+    private void BtnSigColor_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        string preset = PresetKeyFromToggles(SigPresetBars, SigPresetWave, SigPresetPulse);
+        bool second = ReferenceEquals(sender, SigColor2Btn);
+        string? picked = PickColor(GetPresetColor(_shutterColors, preset, second));
+        if (picked == null) return;
+        SetPresetColor(_shutterColors, preset, second, picked);
+        UpdateShutterColorUi();
+        ApplyShutter();
+    }
+
+    private void BtnVoiceColor_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        string preset = PresetKeyFromToggles(VoicePresetBars, VoicePresetWave, VoicePresetPulse);
+        bool second = ReferenceEquals(sender, VoiceColor2Btn);
+        string? picked = PickColor(GetPresetColor(_voiceColors, preset, second));
+        if (picked == null) return;
+        SetPresetColor(_voiceColors, preset, second, picked);
+        UpdateVoiceColorUi();
+        ApplySignalgram();
     }
 
     // ============================================================ живой предпросмотр и таймеры

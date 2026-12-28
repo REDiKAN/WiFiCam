@@ -39,6 +39,8 @@ public sealed class ShutterRenderer : IDisposable
     private string _cfgSigPreset = "";
     private double _cfgSigX, _cfgSigY, _cfgSigSize, _cfgSigRot;
     private bool _cfgSigBackdrop = true;
+    private SignalgramColors _cfgColors = new();
+    private string _cfgColorsKey = "";
     private volatile bool _force = true;
     private long _lastVisualMs;
 
@@ -89,6 +91,8 @@ public sealed class ShutterRenderer : IDisposable
         string sigPreset = cfg.SignalgramPreset == "wave" || cfg.SignalgramPreset == "pulse" ? cfg.SignalgramPreset : "bars";
         double sigX = cfg.SignalgramX, sigY = cfg.SignalgramY, sigSize = cfg.SignalgramSize, sigRot = cfg.SignalgramRotation;
         bool sigBackdrop = cfg.SignalgramBackdrop;
+        var sigColors = (cfg.Colors ?? new SignalgramColors()).Clone();
+        string sigColorsKey = sigColors.Key;
 
         bool force = _force;
         if (force) _force = false;
@@ -100,7 +104,7 @@ public sealed class ShutterRenderer : IDisposable
                     _cfgTimerText == timerText && _bgStamp == bgStamp &&
                     _cfgShowSig == showSig && _cfgSigPreset == sigPreset &&
                     _cfgSigX == sigX && _cfgSigY == sigY && _cfgSigSize == sigSize && _cfgSigRot == sigRot &&
-                    _cfgSigBackdrop == sigBackdrop;
+                    _cfgSigBackdrop == sigBackdrop && _cfgColorsKey == sigColorsKey;
         if (same)
         {
             if (!showSig) return false;
@@ -121,6 +125,8 @@ public sealed class ShutterRenderer : IDisposable
         _cfgSigSize = sigSize;
         _cfgSigRot = sigRot;
         _cfgSigBackdrop = sigBackdrop;
+        _cfgColors = sigColors;
+        _cfgColorsKey = sigColorsKey;
         _lastVisualMs = now;
 
         try
@@ -337,7 +343,7 @@ public sealed class ShutterRenderer : IDisposable
         }
 
         if (_cfgShowSig)
-            _signalPainter.Draw(g, w, h, _cfgSigPreset, _cfgSigX, _cfgSigY, _cfgSigSize, _cfgSigRot, meter, _cfgSigBackdrop);
+            _signalPainter.Draw(g, w, h, _cfgSigPreset, _cfgSigX, _cfgSigY, _cfgSigSize, _cfgSigRot, meter, _cfgSigBackdrop, _cfgColors);
 
         g.Flush(FlushIntention.Sync);
     }

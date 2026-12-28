@@ -150,6 +150,39 @@
             </Setter>
         </Style>
 
+        <Style x:Key="ColorSwatchButton" TargetType="Button">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Background" Value="#3B7BFF"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource ControlBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="8,5"/>
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource SelectedBorderBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.8"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="DarkCheck" TargetType="CheckBox">
             <Setter Property="Foreground" Value="{DynamicResource TextButtonBrush}"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
@@ -807,6 +840,25 @@
                                            Text="Спектр — столбики по частотам; Волна — осциллограмма; Пульс — радиальные столбики по кругу."/>
                                 <CheckBox x:Name="ShutterSigBackdropCheck" Content="Полупрозрачная тёмная подложка под сигналограммой"
                                           Style="{StaticResource DarkCheck}" Margin="0,8,0,0" Click="Shutter_Changed"/>
+                                <TextBlock Text="Цвета сигналограммы" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,12,0,6"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="SigColor1Label" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" FontSize="12" Text="Верхний цвет"/>
+                                    <Button x:Name="SigColor1Btn" Grid.Column="1" Style="{StaticResource ColorSwatchButton}" Width="120"
+                                            Content="#B096FF" ToolTip="Нажмите, чтобы выбрать цвет" Click="BtnSigColor_Click"/>
+                                </Grid>
+                                <Grid Margin="0,6,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="SigColor2Label" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" FontSize="12" Text="Нижний цвет"/>
+                                    <Button x:Name="SigColor2Btn" Grid.Column="1" Style="{StaticResource ColorSwatchButton}" Width="120"
+                                            Content="#54E2FF" ToolTip="Нажмите, чтобы выбрать цвет" Click="BtnSigColor_Click"/>
+                                </Grid>
                                 <TextBlock Text="Положение и поворот" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,12,0,4"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions>
@@ -938,6 +990,25 @@
                                            Text="Спектр — столбики по частотам; Волна — осциллограмма; Пульс — радиальные столбики по кругу."/>
                                 <CheckBox x:Name="VoiceBackdropCheck" Content="Полупрозрачная тёмная подложка под сигналограммой"
                                           Style="{StaticResource DarkCheck}" Margin="0,8,0,0" Click="Voice_Changed"/>
+                                <TextBlock Text="Цвета сигналограммы" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,12,0,6"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="VoiceColor1Label" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" FontSize="12" Text="Верхний цвет"/>
+                                    <Button x:Name="VoiceColor1Btn" Grid.Column="1" Style="{StaticResource ColorSwatchButton}" Width="120"
+                                            Content="#B096FF" ToolTip="Нажмите, чтобы выбрать цвет" Click="BtnVoiceColor_Click"/>
+                                </Grid>
+                                <Grid Margin="0,6,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="VoiceColor2Label" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" FontSize="12" Text="Нижний цвет"/>
+                                    <Button x:Name="VoiceColor2Btn" Grid.Column="1" Style="{StaticResource ColorSwatchButton}" Width="120"
+                                            Content="#54E2FF" ToolTip="Нажмите, чтобы выбрать цвет" Click="BtnVoiceColor_Click"/>
+                                </Grid>
                                 <TextBlock Text="Положение и поворот" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,12,0,4"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions>
