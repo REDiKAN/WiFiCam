@@ -32,6 +32,7 @@ public sealed unsafe class VideoPipeline : IDisposable
     private byte[] _cleanNv12 = Array.Empty<byte>(); // чистый кадр (без оверлеев/рисунка) для распознавания жестов
     private int _cleanW, _cleanH;
     private bool _hasClean;
+    private long _cleanSeq; // номер чистого кадра (растёт с каждым новым кадром — распознавание не гоняет модель по старому)
     private int _width;
     private int _height;
     private bool _hasFrame;
@@ -272,6 +273,7 @@ public sealed unsafe class VideoPipeline : IDisposable
                 _cleanW = w;
                 _cleanH = h;
                 _hasClean = true;
+                _cleanSeq++;
 
                 // Оверлеи: время/дата, имя/фамилия/должность, рамка, водяные знаки.
                 var overlays = _overlay;
@@ -340,24 +342,27 @@ public sealed unsafe class VideoPipeline : IDisposable
         }
     }
 
-    /// <summary>Копия последнего чистого NV12-кадра камеры (без оверлеев, сигналограммы и рисунка) для распознавания рук.</summary>
-    public bool TryGetCleanNv12(out byte[] nv12, out int width, out int height)
+    /// <summary>
+    /// Копирует последний чистый NV12-кадр камеры (без оверлеев, сигналограммы и рисунка) в переиспользуемый буфер
+    /// buffer (выделяется заново только при увеличении кадра) и возвращает его размеры и номер кадра sequence.
+    /// </summary>
+    public bool TryGetCleanNv12(ref byte[] buffer, out int width, out int height, out long sequence)
     {
         lock (_frameLock)
         {
+            sequence = _cleanSeq;
             if (!_hasClean || _cleanW <= 0 || _cleanH <= 0)
             {
-                nv12 = Array.Empty<byte>();
                 width = 0;
                 height = 0;
                 return false;
             }
             int len = _cleanW * _cleanH * 3 / 2;
-            var copy = new byte[len];
-            Buffer.BlockCopy(_cleanNv12, 0, copy, 0, len);
-            nv12 = copy;
+            if (buffer.Length < len) buffer = new byte[len];
+            Buffer.BlockCopy(_cleanNv12, 0, buffer, 0, len);
             width = _cleanW;
             height = _cleanH;
+            sequence = _cleanSeq;
             return true;
         }
     }

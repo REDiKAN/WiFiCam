@@ -10,14 +10,14 @@ using WiFiCam.Models;
 
 namespace WiFiCam.Services;
 
-/// <summary>Снимок состояния рисунка для отрисовки в конвейере (без блокировок).</summary>
+/// <summary>Снимок состояния рисунка для отрисовки в конвейере (переиспользуется, без аллокаций на кадр).</summary>
 public sealed class DrawingLayer
 {
     public long Version;
     public PointF[][] Strokes = Array.Empty<PointF[]>(); // готовые ломаные (точки в долях кадра 0..1)
-    public PointF[]? Live;                              // текущий штрих в режиме «линия»
+    public IReadOnlyList<PointF>? Live;                 // текущий штрих в режиме «линия» (ссылка, без копирования)
     public PointF? Anchor;                              // точка-якорь в режиме «по точкам»
-    public PointF? Pointer;                             // сглаженный курсор (кончик указательного пальца)
+    public PointF? Pointer;                             // интерполированный курсор (кончик указательного пальца)
     public bool PenDown;                                // «палец поднят» — идёт рисование
     public float DwellProgress;                         // 0..1 — прогресс удержания в режиме «по точкам»
     public bool ShowDwellRing;                          // рисовать кольцо прогресса вокруг курсора
@@ -41,14 +41,22 @@ public sealed class DrawingRenderer : IDisposable
     private string _colorKey = "";
     private double _thickKey = -1;
 
+    // Переиспользуемые GDI-объекты и буфер точек: пересоздаются только при смене размера кадра, цвета или толщины
+    private Pen? _darkPen, _pen, _dashPen, _outlinePen, _ringBgPen, _ringPen;
+    private SolidBrush? _darkBrush, _strokeBrush, _cursorDownBrush, _cursorUpBrush;
+    private PointF[] _scratch = Array.Empty<PointF>();
+    private Color _gdiColor;
+    private float _gdiThick = -1f;
+
     public void RenderAndBlend(byte[] nv12, int w, int h, DrawingLayer layer, string colorHex, double thickness)
     {
         if (w <= 0 || h <= 0) return;
-        bool hasContent = layer.Strokes.Length > 0 || (layer.Live != null && layer.Live.Length > 0) ||
+        bool hasContent = layer.Strokes.Length > 0 || (layer.Live != null && layer.Live.Count > 0) ||
                           layer.Anchor.HasValue || layer.Pointer.HasValue;
         if (!hasContent)
         {
             _tiles.Clear();
+            _lastVersion = -1; // следующий появившийся контент должен перерисовать холст
             return;
         }
 
@@ -92,12 +100,45 @@ public sealed class DrawingRenderer : IDisposable
         return Color.FromArgb(255, (int)((f >> 16) & 0xFF), (int)((f >> 8) & 0xFF), (int)(f & 0xFF));
     }
 
-    private static PointF[] ToPixels(PointF[] pts, int w, int h)
+    private static Pen MakePen(Color color, float width)
     {
-        var arr = new PointF[pts.Length];
-        for (int i = 0; i < pts.Length; i++)
-            arr[i] = new PointF(pts[i].X * w, pts[i].Y * h);
-        return arr;
+        return new Pen(color, width)
+        {
+            StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round
+        };
+    }
+
+    private void DisposeGdi()
+    {
+        _darkPen?.Dispose(); _pen?.Dispose(); _dashPen?.Dispose();
+        _outlinePen?.Dispose(); _ringBgPen?.Dispose(); _ringPen?.Dispose();
+        _darkBrush?.Dispose(); _strokeBrush?.Dispose();
+        _cursorDownBrush?.Dispose(); _cursorUpBrush?.Dispose();
+        _darkPen = _pen = _dashPen = _outlinePen = _ringBgPen = _ringPen = null;
+        _darkBrush = _strokeBrush = _cursorDownBrush = _cursorUpBrush = null;
+        _gdiThick = -1f;
+    }
+
+    private void EnsureGdi(Color color, float thick)
+    {
+        if (_pen != null && _gdiColor == color && Math.Abs(_gdiThick - thick) < 0.001f) return;
+        DisposeGdi();
+        _gdiColor = color;
+        _gdiThick = thick;
+        int cr = color.R, cg = color.G, cb = color.B;
+        float darkW = thick + Math.Max(2f, thick * 0.5f);
+        _darkPen = MakePen(Color.FromArgb(85, 0, 0, 0), darkW);
+        _pen = MakePen(color, thick);
+        _dashPen = MakePen(Color.FromArgb(185, cr, cg, cb), Math.Max(2f, thick * 0.8f));
+        _dashPen.DashStyle = DashStyle.Dash;
+        _dashPen.DashPattern = new[] { 2.2f, 1.6f };
+        _outlinePen = MakePen(Color.FromArgb(235, 255, 255, 255), Math.Max(1.5f, thick * 0.25f));
+        _ringBgPen = MakePen(Color.FromArgb(70, 255, 255, 255), Math.Max(2f, thick * 0.28f));
+        _ringPen = MakePen(Color.FromArgb(235, cr, cg, cb), Math.Max(2.5f, thick * 0.42f));
+        _darkBrush = new SolidBrush(Color.FromArgb(85, 0, 0, 0));
+        _strokeBrush = new SolidBrush(color);
+        _cursorDownBrush = new SolidBrush(Color.FromArgb(235, cr, cg, cb));
+        _cursorUpBrush = new SolidBrush(Color.FromArgb(115, cr, cg, cb));
     }
 
     private void RenderCanvas(int w, int h, DrawingLayer layer, string colorHex, double thickness)
@@ -109,71 +150,42 @@ public sealed class DrawingRenderer : IDisposable
 
         var color = ParseColor(colorHex);
         float thick = Math.Max(2f, (float)(Math.Clamp(thickness, 2, 24) * h / 1080.0));
-        float darkW = thick + Math.Max(2f, thick * 0.5f);
-        float dotR = thick * 0.5f;
-
-        using var darkPen = new Pen(Color.FromArgb(85, 0, 0, 0), darkW)
-        {
-            StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round
-        };
-        using var pen = new Pen(color, thick)
-        {
-            StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round
-        };
-        using var darkBrush = new SolidBrush(Color.FromArgb(85, 0, 0, 0));
+        EnsureGdi(color, thick);
 
         // Готовые штрихи
         foreach (var stroke in layer.Strokes)
-            DrawStroke(g, stroke, w, h, darkPen, pen, darkBrush, darkW, thick);
+            DrawStroke(g, stroke, stroke.Length, w, h);
         // Текущий штрих (свободная линия)
-        if (layer.Live is { Length: > 0 } live)
-            DrawStroke(g, live, w, h, darkPen, pen, darkBrush, darkW, thick);
+        if (layer.Live is { Count: > 0 } live)
+            DrawStroke(g, live, live.Count, w, h);
 
         // Точка-якорь и пунктирный предпросмотр линии до курсора
         if (layer.Anchor is PointF anchor)
         {
             var a = new PointF(anchor.X * w, anchor.Y * h);
             if (layer.Pointer is PointF ptr0)
-            {
-                var q = new PointF(ptr0.X * w, ptr0.Y * h);
-                using var dash = new Pen(Color.FromArgb(185, color), Math.Max(2f, thick * 0.8f))
-                {
-                    StartCap = LineCap.Round, EndCap = LineCap.Round, DashStyle = DashStyle.Dash, DashPattern = new[] { 2.2f, 1.6f }
-                };
-                g.DrawLine(dash, a, q);
-            }
+                g.DrawLine(_dashPen!, a, new PointF(ptr0.X * w, ptr0.Y * h));
             float r = Math.Max(4f, thick * 1.0f);
-            using var fill = new SolidBrush(color);
-            using var outline = new Pen(Color.FromArgb(235, 255, 255, 255), Math.Max(1.5f, thick * 0.25f));
-            g.FillEllipse(fill, a.X - r, a.Y - r, r * 2, r * 2);
-            g.DrawEllipse(outline, a.X - r, a.Y - r, r * 2, r * 2);
+            g.FillEllipse(_strokeBrush!, a.X - r, a.Y - r, r * 2, r * 2);
+            g.DrawEllipse(_outlinePen!, a.X - r, a.Y - r, r * 2, r * 2);
         }
 
-        // Курсор руки (сглаженный кончик указательного пальца)
+        // Курсор руки (интерполированный кончик указательного пальца)
         if (layer.Pointer is PointF ptr)
         {
             var q = new PointF(ptr.X * w, ptr.Y * h);
             float r = Math.Max(4f, thick * 0.9f);
-            using var fill = new SolidBrush(Color.FromArgb(layer.PenDown ? 235 : 115, color));
-            using var outline = new Pen(Color.FromArgb(235, 255, 255, 255), Math.Max(1.5f, thick * 0.25f));
             if (layer.ShowDwellRing)
             {
                 // Кольцо прогресса удержания
                 float rr = r + Math.Max(7f, thick * 1.1f);
-                using (var ringBg = new Pen(Color.FromArgb(70, 255, 255, 255), Math.Max(2f, thick * 0.28f)))
-                    g.DrawEllipse(ringBg, q.X - rr, q.Y - rr, rr * 2, rr * 2);
+                g.DrawEllipse(_ringBgPen!, q.X - rr, q.Y - rr, rr * 2, rr * 2);
                 float prog = Math.Clamp(layer.DwellProgress, 0f, 1f);
                 if (prog > 0.01f)
-                {
-                    using var arc = new Pen(Color.FromArgb(235, color), Math.Max(2.5f, thick * 0.42f))
-                    {
-                        StartCap = LineCap.Round, EndCap = LineCap.Round
-                    };
-                    g.DrawArc(arc, q.X - rr, q.Y - rr, rr * 2, rr * 2, -90f, 360f * prog);
-                }
+                    g.DrawArc(_ringPen!, q.X - rr, q.Y - rr, rr * 2, rr * 2, -90f, 360f * prog);
             }
-            g.FillEllipse(fill, q.X - r, q.Y - r, r * 2, r * 2);
-            g.DrawEllipse(outline, q.X - r, q.Y - r, r * 2, r * 2);
+            g.FillEllipse(layer.PenDown ? _cursorDownBrush! : _cursorUpBrush!, q.X - r, q.Y - r, r * 2, r * 2);
+            g.DrawEllipse(_outlinePen!, q.X - r, q.Y - r, r * 2, r * 2);
         }
 
         g.Flush(FlushIntention.Sync);
@@ -184,8 +196,16 @@ public sealed class DrawingRenderer : IDisposable
             _stride = data.Stride;
             int size = _stride * h;
             if (_pixels.Length != size) _pixels = new byte[size];
-            for (int y = 0; y < h; y++)
-                Marshal.Copy(new IntPtr((long)data.Scan0 + (long)y * _stride), _pixels, y * _stride, _stride);
+            if (data.Stride == w * 4)
+            {
+                // одна непрерывная копия вместо построчной
+                Marshal.Copy(data.Scan0, _pixels, 0, size);
+            }
+            else
+            {
+                for (int y = 0; y < h; y++)
+                    Marshal.Copy(new IntPtr((long)data.Scan0 + (long)y * _stride), _pixels, y * _stride, _stride);
+            }
         }
         finally
         {
@@ -194,21 +214,26 @@ public sealed class DrawingRenderer : IDisposable
         BuildTiles();
     }
 
-    private static void DrawStroke(Graphics g, PointF[] norm, int w, int h, Pen darkPen, Pen colorPen, Brush darkBrush, float darkW, float thick)
+    private void DrawStroke(Graphics g, IReadOnlyList<PointF> norm, int count, int w, int h)
     {
-        if (norm.Length == 0) return;
-        var pts = ToPixels(norm, w, h);
-        if (pts.Length == 1)
+        if (count <= 0) return;
+        if (count == 1)
         {
-            float r = thick * 0.5f;
-            float rd = darkW * 0.5f;
-            g.FillEllipse(darkBrush, pts[0].X - rd, pts[0].Y - rd, rd * 2, rd * 2);
-            using var br = new SolidBrush(colorPen.Color);
-            g.FillEllipse(br, pts[0].X - r, pts[0].Y - r, r * 2, r * 2);
+            float x = norm[0].X * w, y = norm[0].Y * h;
+            float r = _gdiThick * 0.5f;
+            float rd = (_gdiThick + Math.Max(2f, _gdiThick * 0.5f)) * 0.5f;
+            g.FillEllipse(_darkBrush!, x - rd, y - rd, rd * 2, rd * 2);
+            g.FillEllipse(_strokeBrush!, x - r, y - r, r * 2, r * 2);
             return;
         }
-        g.DrawLines(darkPen, pts);
-        g.DrawLines(colorPen, pts);
+        if (_scratch.Length < count)
+            _scratch = new PointF[Math.Max(count, _scratch.Length * 2)];
+        var pts = _scratch;
+        for (int i = 0; i < count; i++)
+            pts[i] = new PointF(norm[i].X * w, norm[i].Y * h);
+        var span = pts.AsSpan(0, count);
+        g.DrawLines(_darkPen!, span);
+        g.DrawLines(_pen!, span);
     }
 
     private void BuildTiles()
@@ -280,6 +305,7 @@ public sealed class DrawingRenderer : IDisposable
 
     public void Dispose()
     {
+        DisposeGdi();
         try { _g?.Dispose(); } catch { }
         try { _canvas?.Dispose(); } catch { }
         _g = null;
@@ -300,25 +326,32 @@ public sealed class DrawingRenderer : IDisposable
 /// </summary>
 public sealed class HandDrawingService : IDisposable
 {
-    // Пороги сгиба пальцев (угол в сочленении PIP, градусы)
-    private const float ExtendEnter = 145f;
-    private const float ExtendExit = 120f;
-    // Подтверждение жеста «указательный палец» кадрами
-    private const int PointFrames = 2;
-    private const int NotPointFrames = 2;
+    // Пороги сгиба пальцев (угол в сочленении PIP, градусы) с запасом на гистерезис
+    private const float ExtendEnter = 150f;
+    private const float ExtendExit = 115f;
+    private const int FingerConfirmFrames = 2; // сколько кадров подряд держится новое состояние пальца
+    // Подтверждение жеста «указательный палец» кадрами (антидребезг: 1–2 кадра сбоя не рвут линию)
+    private const int PointFrames = 3;
+    private const int NotPointFrames = 3;
+    // Потеря руки: короткий пропуск распознавания не обрывает штрих и не сбрасывает удержание
+    private const int LostPenUpFrames = 5;
+    private const int LostHideFrames = 7;
     // Режим «по точкам»: радиус удержания и возврата (в долях высоты кадра, по осям с учётом пропорций)
     private const float DwellRadius = 0.035f;
     private const float DwellRearmRadius = 0.06f;
-    private const float MinStrokeStep = 0.003f;
+    private const float MinStrokeStep = 0.0015f; // минимальный шаг точки текущего штриха (≈1.6 px при 1080p)
     // Фильтр One-Euro для курсора (координаты в долях высоты кадра, скорость — высот/с)
     private const double OneEuroMinCutoff = 1.0;        // Гц: плавность в покое (сильнее гасит шум)
     private const double OneEuroBeta = 4.0;             // отзывчивость при движении: cutoff = minCutoff + beta·скорость
     private const double OneEuroDerivativeCutoff = 1.0; // Гц: сглаживание оценки скорости
     private const float PointerDeadZone = 0.0025f;      // мёртвая зона в покое, доля высоты кадра (≈2.5 px при 1080p)
+    // Интерполяция курсора между кадрами распознавания: экспоненциальное приближение к цели с постоянной времени
+    private const double RenderTauSeconds = 0.03;
 
     private readonly VideoPipeline _pipeline;
     private readonly HandGestureRecognizer _recognizer = new();
     private readonly DrawingRenderer _renderer = new();
+    private readonly DrawingLayer _layer = new(); // переиспользуемый снимок для рендера
     private readonly object _sync = new();
     private Thread? _thread;
     private volatile bool _run = true;
@@ -330,13 +363,21 @@ public sealed class HandDrawingService : IDisposable
     private double _dwellMs = 700;
 
     private readonly List<PointF[]> _strokes = new();
+    private PointF[][] _strokesSnapshot = Array.Empty<PointF[]>();
+    private bool _strokesDirty = true;
     private List<PointF>? _live;
     private PointF? _anchor;
-    private PointF? _pointer;
+    private PointF? _pointer;      // цель курсора (отфильтрованная точка от распознавания)
     private bool _penDown;
     private float _dwellProgress;
     private long _version;
     private string _status = "Рисование выключено";
+
+    // Интерполируемый курсор для отрисовки (обновляется на каждом видеокадре в ApplyToFrame)
+    private bool _renderVisible;
+    private float _renderX, _renderY;
+    private double _renderLastSec;
+    private float _pointerAspect = 1f;
 
     // Состояние только фонового потока распознавания
     private bool _modelLoaded, _modelFailed;
@@ -346,7 +387,9 @@ public sealed class HandDrawingService : IDisposable
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly OneEuroFilter2D _pointerFilter = new(OneEuroMinCutoff, OneEuroBeta, OneEuroDerivativeCutoff);
     private float _outAx, _outAy; // сглаженный курсор в координатах «доля высоты кадра» (x с учётом пропорций)
+    private byte[] _nv12 = Array.Empty<byte>(); // переиспользуемый буфер чистого кадра
     private readonly bool[] _fingerExt = new bool[4]; // указательный, средний, безымянный, мизинец
+    private readonly int[] _fingerHold = new int[4];  // счётчик подтверждения смены состояния пальца
     private bool _penDownState;
     private int _pointCount, _notPointCount;
     private string _modeSeen = "";
@@ -387,6 +430,7 @@ public sealed class HandDrawingService : IDisposable
                 _live = null;
                 _anchor = null;
                 _pointer = null;
+                _renderVisible = false;
                 _dwellProgress = 0f;
                 _version++;
                 _status = "Рисование выключено";
@@ -413,6 +457,7 @@ public sealed class HandDrawingService : IDisposable
                 {
                     if (_strokes.Count >= 500) _strokes.RemoveAt(0);
                     _strokes.Add(_live.ToArray());
+                    _strokesDirty = true;
                 }
                 _live = null;
                 _anchor = null;
@@ -429,7 +474,11 @@ public sealed class HandDrawingService : IDisposable
         {
             if (_anchor != null) _anchor = null;
             else if (_live != null) { _live = null; _penDown = false; }
-            else if (_strokes.Count > 0) _strokes.RemoveAt(_strokes.Count - 1);
+            else if (_strokes.Count > 0)
+            {
+                _strokes.RemoveAt(_strokes.Count - 1);
+                _strokesDirty = true;
+            }
             _version++;
         }
     }
@@ -439,6 +488,7 @@ public sealed class HandDrawingService : IDisposable
         lock (_sync)
         {
             _strokes.Clear();
+            _strokesDirty = true;
             _live = null;
             _anchor = null;
             _penDown = false;
@@ -447,43 +497,129 @@ public sealed class HandDrawingService : IDisposable
         }
     }
 
+    /// <summary>Завершает текущий штрих (вызывается под _sync).</summary>
+    private void EndLiveStrokeLocked()
+    {
+        if (_live == null) return;
+        if (_live.Count > 0)
+        {
+            if (_strokes.Count >= 500) _strokes.RemoveAt(0);
+            _strokes.Add(_live.ToArray());
+            _strokesDirty = true;
+        }
+        _live = null;
+    }
+
+    /// <summary>
+    /// Продвигает интерполированный курсор к цели (вызывается на каждом видеокадре под _sync):
+    /// между кадрами распознавания (~20–30 раз/с) курсор плавно доезжает до новой точки на каждом кадре видео (30/60 раз/с),
+    /// а текущий штрих растёт по этим промежуточным точкам.
+    /// </summary>
+    private void AdvanceRenderLocked()
+    {
+        if (_pointer is not PointF target)
+        {
+            if (_renderVisible)
+            {
+                _renderVisible = false;
+                _version++;
+            }
+            return;
+        }
+        double now = _clock.Elapsed.TotalSeconds;
+        float aspect = _pointerAspect > 0.01f ? _pointerAspect : 1f;
+        if (!_renderVisible)
+        {
+            _renderVisible = true;
+            _renderX = target.X;
+            _renderY = target.Y;
+            _renderLastSec = now;
+            _version++;
+        }
+        else
+        {
+            double dt = now - _renderLastSec;
+            _renderLastSec = now;
+            if (dt > 0.25) dt = 0.25;
+            if (dt > 1e-6)
+            {
+                float k = (float)(1.0 - Math.Exp(-dt / RenderTauSeconds));
+                float cx = _renderX * aspect, cy = _renderY;
+                float tx = target.X * aspect, ty = target.Y;
+                float nx = cx + (tx - cx) * k;
+                float ny = cy + (ty - cy) * k;
+                if (MathF.Abs(nx - cx) + MathF.Abs(ny - cy) > 1e-5f)
+                    _version++;
+                _renderX = nx / aspect;
+                _renderY = ny;
+            }
+        }
+
+        // Текущий штрих растёт по интерполированному курсору (не по редким точкам распознавания)
+        if (_penDown && _live != null)
+        {
+            var rp = new PointF(_renderX, _renderY);
+            if (_live.Count == 0)
+            {
+                _live.Add(rp);
+                _version++;
+            }
+            else
+            {
+                var last = _live[^1];
+                float dx = (rp.X - last.X) * aspect, dy = rp.Y - last.Y;
+                if (dx * dx + dy * dy >= MinStrokeStep * MinStrokeStep)
+                {
+                    _live.Add(rp);
+                    _version++;
+                }
+            }
+        }
+    }
+
     /// <summary>Накладывает рисунок на итоговый NV12-кадр (вызывается из VideoPipeline после оверлеев и Ч/Б).</summary>
     public void ApplyToFrame(byte[] nv12, int w, int h)
     {
-        DrawingLayer layer;
         string color;
         double thick;
         lock (_sync)
         {
             if (!_enabled) return;
-            if (_strokes.Count == 0 && (_live == null || _live.Count == 0) && _anchor == null && _pointer == null) return;
-            layer = new DrawingLayer
+            AdvanceRenderLocked();
+            if (_strokes.Count == 0 && (_live == null || _live.Count == 0) && _anchor == null && !_renderVisible)
+                return;
+            if (_strokesDirty)
             {
-                Version = _version,
-                Strokes = _strokes.Count > 0 ? _strokes.ToArray() : Array.Empty<PointF[]>(),
-                Live = _live is { Count: > 0 } ? _live.ToArray() : null,
-                Anchor = _anchor,
-                Pointer = _pointer,
-                PenDown = _penDown,
-                DwellProgress = _dwellProgress,
-                ShowDwellRing = _mode == DrawingSettings.ModeDwell
-            };
+                _strokesSnapshot = _strokes.Count > 0 ? _strokes.ToArray() : Array.Empty<PointF[]>();
+                _strokesDirty = false;
+            }
+            var layer = _layer;
+            layer.Version = _version;
+            layer.Strokes = _strokesSnapshot;
+            layer.Live = _live is { Count: > 0 } ? _live : null;
+            layer.Anchor = _anchor;
+            layer.Pointer = _renderVisible ? new PointF(_renderX, _renderY) : null;
+            layer.PenDown = _penDown;
+            layer.DwellProgress = _dwellProgress;
+            layer.ShowDwellRing = _mode == DrawingSettings.ModeDwell;
             color = _colorHex;
             thick = _thickness;
         }
-        _renderer.RenderAndBlend(nv12, w, h, layer, color, thick);
+        _renderer.RenderAndBlend(nv12, w, h, _layer, color, thick);
     }
 
-    // ------------------------------------------------------------ фоновый цикл распознавания (~20–30 раз/с)
+    // ------------------------------------------------------------ фоновый цикл распознавания (по одному разу на новый кадр, ~25–30 раз/с)
 
     private void Loop()
     {
+        long lastSeq = -1;
         while (_run)
         {
             if (!_enabled)
             {
                 ResetTransientState();
-                Thread.Sleep(50);
+                lastSeq = -1;
+                Thread.Sleep(30);
                 continue;
             }
 
@@ -506,23 +642,44 @@ public sealed class HandDrawingService : IDisposable
                     continue;
                 }
             }
-
-            if (_modelLoaded && !_pipeline.Shutter)
+            if (!_modelLoaded)
             {
-                try
-                {
-                    if (_pipeline.TryGetCleanNv12(out byte[] nv12, out int w, out int h) && w > 0 && h > 0)
-                        UpdateGesture(_recognizer.DetectNv12(nv12, w, h));
-                    else
-                        UpdateGesture(null);
-                }
-                catch (Exception ex)
-                {
-                    Log.Write("HandDrawing error: " + ex.Message);
-                    Thread.Sleep(250);
-                }
+                Thread.Sleep(20);
+                continue;
             }
-            Thread.Sleep(10);
+
+            if (_pipeline.Shutter)
+            {
+                // Шторка: камера не идёт — рука считается потерянной
+                UpdateGesture(null);
+                lastSeq = -1;
+                Thread.Sleep(10);
+                continue;
+            }
+
+            // Берём чистый кадр в переиспользуемый буфер и распознаём только новый кадр (без лишних инференсов)
+            if (!_pipeline.TryGetCleanNv12(ref _nv12, out int w, out int h, out long seq) || w <= 0 || h <= 0)
+            {
+                UpdateGesture(null);
+                lastSeq = -1;
+                Thread.Sleep(3);
+                continue;
+            }
+            if (seq == lastSeq)
+            {
+                Thread.Sleep(1);
+                continue;
+            }
+            lastSeq = seq;
+            try
+            {
+                UpdateGesture(_recognizer.DetectNv12(_nv12, w, h));
+            }
+            catch (Exception ex)
+            {
+                Log.Write("HandDrawing error: " + ex.Message);
+                Thread.Sleep(100);
+            }
         }
     }
 
@@ -538,6 +695,7 @@ public sealed class HandDrawingService : IDisposable
         _dwellStartMs = -1;
         _hasDwellTrigger = false;
         Array.Clear(_fingerExt, 0, _fingerExt.Length);
+        Array.Clear(_fingerHold, 0, _fingerHold.Length);
     }
 
     private void SetStatus(string status)
@@ -601,7 +759,7 @@ public sealed class HandDrawingService : IDisposable
         var pointer = new PointF(_outAx / aspect, _outAy);
         float pointerAx = _outAx, pointerAy = _outAy;
 
-        // 2. Состояние пальцев по 3D world landmarks (с гистерезисом)
+        // 2. Состояние пальцев по 3D world landmarks (гистерезис + подтверждение кадрами)
         var (idxExt, midExt, ringExt, pinkyExt) = UpdateFingerStates(hand);
 
         // 3. Логика выбранного режима
@@ -611,7 +769,7 @@ public sealed class HandDrawingService : IDisposable
         }
         else
         {
-            UpdateFreeMode(pointer, pointerAx, pointerAy, idxExt, midExt, ringExt, pinkyExt, aspect);
+            UpdateFreeMode(pointer, idxExt, midExt, ringExt, pinkyExt, aspect);
         }
 
         if (!_lastHandVisible)
@@ -630,11 +788,21 @@ public sealed class HandDrawingService : IDisposable
     private void HandleHandLost()
     {
         _lostFrames++;
-        _pointCount = _notPointCount = 0;
-        _dwellStartMs = -1;
-        if (_lostFrames >= 3)
+        // Короткий пропуск распознавания (1–4 кадра): штрих, удержание и позиция курсора сохраняются
+        if (_lostFrames < LostPenUpFrames) return;
+
+        if (_lostFrames == LostPenUpFrames)
+        {
+            _pointCount = _notPointCount = 0;
             Array.Clear(_fingerExt, 0, _fingerExt.Length);
-        if (_lostFrames >= 4)
+            Array.Clear(_fingerHold, 0, _fingerHold.Length);
+            _penDownState = false;
+            _dwellArmed = true;
+            _dwellStartMs = -1;
+            _hasDwellTrigger = false;
+        }
+
+        if (_lostFrames >= LostHideFrames)
         {
             _hasPointer = false;
             _pointerFilter.Reset();
@@ -643,37 +811,27 @@ public sealed class HandDrawingService : IDisposable
         lock (_sync)
         {
             if (!_enabled) return;
-            if (_lostFrames < 3) return;
-            if (_live != null)
+            if (_lostFrames == LostPenUpFrames)
             {
-                if (_live.Count > 0)
+                _penDown = false;
+                EndLiveStrokeLocked();
+                _dwellProgress = 0f;
+                if (_lastHandVisible)
                 {
-                    if (_strokes.Count >= 500) _strokes.RemoveAt(0);
-                    _strokes.Add(_live.ToArray());
+                    _lastHandVisible = false;
+                    _status = "Рука не найдена";
                 }
-                _live = null;
+                _version++;
             }
-            _penDown = false;
-            _penDownState = false;
-            _dwellProgress = 0f;
-            _dwellStartMs = -1;
-            _dwellArmed = true;
-            _hasDwellTrigger = false;
-            if (_lostFrames >= 4 && _pointer != null)
+            if (_lostFrames >= LostHideFrames && _pointer != null)
             {
                 _pointer = null;
                 _version++;
             }
-            if (_lastHandVisible)
-            {
-                _lastHandVisible = false;
-                _status = "Рука не найдена";
-            }
         }
     }
 
-    private void UpdateFreeMode(PointF pointer, float pointerAx, float pointerAy,
-        bool idxExt, bool midExt, bool ringExt, bool pinkyExt, float aspect)
+    private void UpdateFreeMode(PointF pointer, bool idxExt, bool midExt, bool ringExt, bool pinkyExt, float aspect)
     {
         // «Указательный палец»: указательный поднят, остальные три согнуты (большой палец не важен)
         bool point = idxExt && !midExt && !ringExt && !pinkyExt;
@@ -694,34 +852,30 @@ public sealed class HandDrawingService : IDisposable
         lock (_sync)
         {
             if (!_enabled) return;
+            bool pointerChanged = !_pointer.HasValue || _pointer.Value != pointer;
             _pointer = pointer;
+            _pointerAspect = aspect;
             _dwellProgress = 0f;
-            _penDown = _penDownState;
             if (_penDownState)
             {
-                _live ??= new List<PointF>();
-                if (_live.Count == 0)
+                if (!_penDown || _live == null)
                 {
-                    _live.Add(pointer);
-                }
-                else
-                {
-                    var last = _live[^1];
-                    float dx = (pointer.X - last.X) * aspect, dy = pointer.Y - last.Y;
-                    if (dx * dx + dy * dy >= MinStrokeStep * MinStrokeStep)
-                        _live.Add(pointer);
+                    // Новый штрих: точки будут добавляться в ApplyToFrame по интерполированному курсору
+                    _live = new List<PointF>(64);
+                    _penDown = true;
+                    _version++;
                 }
             }
-            else if (_live != null)
+            else if (_penDown || _live != null)
             {
-                if (_live.Count > 0)
-                {
-                    if (_strokes.Count >= 500) _strokes.RemoveAt(0);
-                    _strokes.Add(_live.ToArray());
-                }
-                _live = null;
+                _penDown = false;
+                EndLiveStrokeLocked();
+                _version++;
             }
-            _version++;
+            else if (pointerChanged)
+            {
+                _version++;
+            }
         }
     }
 
@@ -729,11 +883,16 @@ public sealed class HandDrawingService : IDisposable
     {
         long now = Environment.TickCount64;
         float progress = 0f;
+        bool pointerChanged;
+        float prevProgress;
         lock (_sync)
         {
             if (!_enabled) return;
+            pointerChanged = !_pointer.HasValue || _pointer.Value != pointer;
             _pointer = pointer;
+            _pointerAspect = aspect;
             _penDown = false;
+            prevProgress = _dwellProgress;
         }
 
         if (!idxExt)
@@ -742,8 +901,9 @@ public sealed class HandDrawingService : IDisposable
             _dwellStartMs = -1;
             lock (_sync)
             {
+                if (!_enabled) return;
                 _dwellProgress = 0f;
-                _version++;
+                if (pointerChanged || prevProgress != 0f) _version++;
             }
             return;
         }
@@ -798,6 +958,7 @@ public sealed class HandDrawingService : IDisposable
                                 {
                                     if (_strokes.Count >= 500) _strokes.RemoveAt(0);
                                     _strokes.Add(new[] { _anchor.Value, pointer });
+                                    _strokesDirty = true;
                                     _anchor = null;
                                 }
                                 _version++;
@@ -818,9 +979,9 @@ public sealed class HandDrawingService : IDisposable
         {
             if (!_enabled) return;
             _dwellProgress = progress;
-            _version++;
+            // Перерисовка нужна, только когда курсор сдвинулся или изменился прогресс кольца (идёт удержание)
+            if (pointerChanged || MathF.Abs(prevProgress - progress) > 1e-4f) _version++;
         }
-        _ = aspect;
     }
 
     // ------------------------------------------------------------ состояние пальцев по 21 точке
@@ -842,13 +1003,18 @@ public sealed class HandDrawingService : IDisposable
 
     private void UpdateFinger(int i, float angle)
     {
-        if (_fingerExt[i])
+        // Гистерезис: разогнут → согнут только при угле ниже ExtendExit, обратно — только выше ExtendEnter.
+        // Плюс подтверждение новым состоянием FingerConfirmFrames кадров подряд, чтобы одиночные выбросы не дёргали жест.
+        bool wantExtended = _fingerExt[i] ? angle >= ExtendExit : angle > ExtendEnter;
+        if (wantExtended == _fingerExt[i])
         {
-            if (angle < ExtendExit) _fingerExt[i] = false;
+            _fingerHold[i] = 0;
+            return;
         }
-        else
+        if (++_fingerHold[i] >= FingerConfirmFrames)
         {
-            if (angle > ExtendEnter) _fingerExt[i] = true;
+            _fingerExt[i] = wantExtended;
+            _fingerHold[i] = 0;
         }
     }
 

@@ -37,6 +37,11 @@ public sealed class HandGestureRecognizer : IDisposable
     // Если уверенность трека долго держится чуть выше порога — считаем трек ненадёжным и ищем ладонь заново
     private const float TrackedReliableConfidence = 0.60f;
     private const int TrackedLowConfidenceFrames = 4;
+    // Когда руки в кадре нет, детектор ладони запускается не на каждом кадре, а через один (≈15 раз/с):
+    // так поиск руки не съедает CPU, а обнаружение задерживается не больше чем на один кадр.
+    private const int PalmSearchStride = 2;
+
+    private int _missFrames;
 
     private InferenceSession? _palmSession;
     private InferenceSession? _handSession;
@@ -53,6 +58,21 @@ public sealed class HandGestureRecognizer : IDisposable
     private float[] _palmInput = new float[PalmSize * PalmSize * 3];
     private float[] _handInput = new float[HandSize * HandSize * 3];
 
+    // Переиспользуемые буферы инференса: без многомегабайтных аллокаций на каждый кадр (меньше пауз GC)
+    private readonly CropBuffer _cropFirst = new();
+    private readonly CropBuffer _cropSecond = new();
+    private byte[] _rotated = Array.Empty<byte>();
+    private readonly float[] _palmRaw = new float[PalmAnchors.Count * 18];
+    private readonly float[] _palmScores = new float[PalmAnchors.Count];
+    private readonly float[] _handRawLm = new float[63];
+    private readonly float[] _handRawWorld = new float[63];
+    private DenseTensor<float>? _palmTensor;
+    private DenseTensor<float>? _handTensor;
+    private NamedOnnxValue[]? _palmInputs;
+    private NamedOnnxValue[]? _handInputs;
+    private readonly HandResult _result = new();
+    private readonly HandResult _freshResult = new();
+
     private sealed class PalmCandidate
     {
         public float Score;
@@ -60,16 +80,40 @@ public sealed class HandGestureRecognizer : IDisposable
         public float[] Landmarks = new float[14]; // 7 точек × (x,y) в пикселях входного кадра детектора
     }
 
-    private readonly struct CropResult
+    /// <summary>Переиспользуемый квадратный RGB-кроп (область ладони с полями) и его координаты в кадре детектора.</summary>
+    private sealed class CropBuffer
     {
-        public readonly byte[] Rgb;
-        public readonly int Size;
-        public readonly float X1, Y1, X2, Y2; // обрезанный (увеличенный) bbox в координатах исходного изображения
-        public readonly float BiasX, BiasY;
-        public CropResult(byte[] rgb, int size, float x1, float y1, float x2, float y2, float biasX, float biasY)
+        public byte[] Rgb = Array.Empty<byte>();
+        public int Size;
+        public float X1, Y1, X2, Y2;
+        public float BiasX, BiasY;
+    }
+
+    private static void CopyTensor(Tensor<float> tensor, float[] dest)
+    {
+        if (tensor is DenseTensor<float> dense)
         {
-            Rgb = rgb; Size = size; X1 = x1; Y1 = y1; X2 = x2; Y2 = y2; BiasX = biasX; BiasY = biasY;
+            var src = dense.Buffer.Span;
+            int n = Math.Min(src.Length, dest.Length);
+            src.Slice(0, n).CopyTo(dest);
+            if (n == dest.Length) return;
         }
+        int len = (int)Math.Min(tensor.Length, dest.Length);
+        for (int i = 0; i < len; i++)
+            dest[i] = tensor.GetValue(i);
+    }
+
+    private static void CopyHand(HandResult src, HandResult dst)
+    {
+        Array.Copy(src.X, dst.X, 21);
+        Array.Copy(src.Y, dst.Y, 21);
+        Array.Copy(src.WorldX, dst.WorldX, 21);
+        Array.Copy(src.WorldY, dst.WorldY, 21);
+        Array.Copy(src.WorldZ, dst.WorldZ, 21);
+        dst.HasWorld = src.HasWorld;
+        dst.Confidence = src.Confidence;
+        dst.ImageW = src.ImageW;
+        dst.ImageH = src.ImageH;
     }
 
     public bool IsLoaded => _palmSession != null && _handSession != null;
@@ -89,8 +133,21 @@ public sealed class HandGestureRecognizer : IDisposable
             IntraOpNumThreads = Math.Clamp(Environment.ProcessorCount / 2, 1, 4),
             InterOpNumThreads = 1
         };
+        // Не крутить потоки вхолостую (busy-spin) между запусками модели — заметно ниже нагрузка на CPU
+        try
+        {
+            opts.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
+            opts.AddSessionConfigEntry("session.inter_op.allow_spinning", "0");
+        }
+        catch { }
         _palmSession = new InferenceSession(palmPath, opts);
         _handSession = new InferenceSession(handPath, opts);
+        // Входные тензоры и NamedOnnxValue создаются один раз и переиспользуются (массивы _palmInput/_handInput
+        // заполняются на месте перед каждым запуском)
+        _palmTensor = new DenseTensor<float>(new Memory<float>(_palmInput), new[] { 1, PalmSize, PalmSize, 3 });
+        _handTensor = new DenseTensor<float>(new Memory<float>(_handInput), new[] { 1, HandSize, HandSize, 3 });
+        _palmInputs = new[] { NamedOnnxValue.CreateFromTensor("input_1", _palmTensor) };
+        _handInputs = new[] { NamedOnnxValue.CreateFromTensor("input_1", _handTensor) };
         Log.Write("HandGestureRecognizer: models loaded");
     }
 
@@ -104,12 +161,17 @@ public sealed class HandGestureRecognizer : IDisposable
     {
         if (_disposed || _palmSession == null || _handSession == null) return null;
         if (nv12.Length < width * height * 3 / 2 || width <= 0 || height <= 0 || (width & 1) != 0 || (height & 1) != 0) return null;
+        if (_trackedPalm == null && _missFrames > 0)
+        {
+            _missFrames--;
+            return null;
+        }
 
         PrepareRgbFromNv12(nv12, width, height);
 
         if (_trackedPalm != null)
         {
-            var tracked = EstimateHand(_trackedPalm);
+            var tracked = EstimateHand(_trackedPalm, _result);
             if (tracked != null)
             {
                 bool lowConfidence = tracked.Confidence < TrackedReliableConfidence;
@@ -127,23 +189,34 @@ public sealed class HandGestureRecognizer : IDisposable
         }
 
         var palms = DetectPalms();
-        if (palms.Count == 0) return null;
-        HandResult? best = null;
+        if (palms.Count == 0)
+        {
+            _missFrames = PalmSearchStride - 1;
+            return null;
+        }
         PalmCandidate? bestPalm = null;
+        float bestConf = 0f;
         foreach (var palm in palms)
         {
-            var h = EstimateHand(palm);
-            if (h != null && (best == null || h.Confidence > best.Confidence))
+            // результат пишется в переиспользуемый _freshResult; лучший копируется в _result
+            var h = EstimateHand(palm, _freshResult);
+            if (h != null && (bestPalm == null || h.Confidence > bestConf))
             {
-                best = h;
+                bestConf = h.Confidence;
                 bestPalm = palm;
+                CopyHand(h, _result);
             }
         }
-        if (best == null || bestPalm == null) return null;
-        UpdateTrackedPalm(bestPalm, best, false);
+        if (bestPalm == null)
+        {
+            _missFrames = PalmSearchStride - 1;
+            return null;
+        }
+        UpdateTrackedPalm(bestPalm, _result, false);
         _trackedPalm = bestPalm;
         _lowConfidenceFrames = 0;
-        return best;
+        _missFrames = 0;
+        return _result;
     }
 
     /// <summary>
@@ -347,15 +420,15 @@ public sealed class HandGestureRecognizer : IDisposable
             }
         }
 
-        float[] raw;
-        float[] scores;
-        var tensor = new DenseTensor<float>(new Memory<float>(_palmInput), new[] { 1, PalmSize, PalmSize, 3 });
-        using (var results = _palmSession!.Run(new[] { NamedOnnxValue.CreateFromTensor("input_1", tensor) }))
+        var raw = _palmRaw;       // [1, 2016, 18] — переиспользуемый буфер
+        var scores = _palmScores; // [1, 2016, 1]
+        using (var results = _palmSession!.Run(_palmInputs!))
         {
-            var boxesT = results.First(o => o.Name == "Identity").AsTensor<float>();
-            var scoresT = results.First(o => o.Name == "Identity_1").AsTensor<float>();
-            raw = boxesT.ToArray();       // [1, 2016, 18]
-            scores = scoresT.ToArray();   // [1, 2016, 1]
+            foreach (var o in results)
+            {
+                if (o.Name == "Identity") CopyTensor(o.AsTensor<float>(), raw);
+                else if (o.Name == "Identity_1") CopyTensor(o.AsTensor<float>(), scores);
+            }
         }
 
         float scale = Math.Max(dw, dh);
@@ -427,17 +500,17 @@ public sealed class HandGestureRecognizer : IDisposable
 
     // ------------------------------------------------------------ модель 21 точки (224×224)
 
-    private HandResult? EstimateHand(PalmCandidate palm)
+    private HandResult? EstimateHand(PalmCandidate palm, HandResult result)
     {
         int sw = _rw, sh = _rh;
-        var first = CropAndPad(_rgb, sw, sh, palm.X1, palm.Y1, palm.X2, palm.Y2, true);
-        if (first.Size <= 0) return null;
+        if (!CropAndPad(_rgb, sw, sh, palm.X1, palm.Y1, palm.X2, palm.Y2, true, _cropFirst)) return null;
+        var first = _cropFirst;
 
         float padBiasX = first.BiasX, padBiasY = first.BiasY;
         // bbox и 7 точек ладони в координатах первого квадратного кропа
         float bx1 = palm.X1 - padBiasX, by1 = palm.Y1 - padBiasY;
         float bx2 = palm.X2 - padBiasX, by2 = palm.Y2 - padBiasY;
-        var lm = new float[14];
+        Span<float> lm = stackalloc float[14];
         for (int i = 0; i < 14; i += 2)
         {
             lm[i] = palm.Landmarks[i] - padBiasX;
@@ -459,23 +532,20 @@ public sealed class HandGestureRecognizer : IDisposable
 
         int side = first.Size;
         var rotated = RotateRgb(first.Rgb, side, side, m00, m01, m02, m10, m11, m12);
-        var rlm = new float[14];
         float rminX = float.MaxValue, rminY = float.MaxValue, rmaxX = float.MinValue, rmaxY = float.MinValue;
         for (int i = 0; i < 14; i += 2)
         {
             double x = lm[i], y = lm[i + 1];
             double rx = m00 * x + m01 * y + m02;
             double ry = m10 * x + m11 * y + m12;
-            rlm[i] = (float)rx;
-            rlm[i + 1] = (float)ry;
             if (rx < rminX) rminX = (float)rx;
             if (rx > rmaxX) rmaxX = (float)rx;
             if (ry < rminY) rminY = (float)ry;
             if (ry > rmaxY) rmaxY = (float)ry;
         }
 
-        var second = CropAndPad(rotated, side, side, rminX, rminY, rmaxX, rmaxY, false);
-        if (second.Size <= 0) return null;
+        if (!CropAndPad(rotated, side, side, rminX, rminY, rmaxX, rmaxY, false, _cropSecond)) return null;
+        var second = _cropSecond;
 
         // resize кропа в 224×224 (билинейно) → RGB float / 255
         int di = 0;
@@ -493,15 +563,19 @@ public sealed class HandGestureRecognizer : IDisposable
             }
         }
 
-        float[] rawLm, rawWorld;
-        float conf, handedness;
-        var tensor = new DenseTensor<float>(new Memory<float>(_handInput), new[] { 1, HandSize, HandSize, 3 });
-        using (var results = _handSession!.Run(new[] { NamedOnnxValue.CreateFromTensor("input_1", tensor) }))
+        float[] rawLm = _handRawLm, rawWorld = _handRawWorld;
+        float conf = 0f;
+        using (var results = _handSession!.Run(_handInputs!))
         {
-            rawLm = results.First(o => o.Name == "Identity").AsTensor<float>().ToArray();     // [1,63]
-            conf = results.First(o => o.Name == "Identity_1").AsTensor<float>().ToArray()[0];
-            handedness = results.First(o => o.Name == "Identity_2").AsTensor<float>().ToArray()[0];
-            rawWorld = results.First(o => o.Name == "Identity_3").AsTensor<float>().ToArray(); // [1,63]
+            foreach (var o in results)
+            {
+                switch (o.Name)
+                {
+                    case "Identity": CopyTensor(o.AsTensor<float>(), rawLm); break;      // [1,63]
+                    case "Identity_1": conf = o.AsTensor<float>().GetValue(0); break;   // уверенность
+                    case "Identity_3": CopyTensor(o.AsTensor<float>(), rawWorld); break; // [1,63] world landmarks
+                }
+            }
         }
         if (conf < HandConfidenceThreshold) return null;
 
@@ -516,7 +590,9 @@ public sealed class HandGestureRecognizer : IDisposable
         double ocx = ca * cx - sa * cy + invTx;
         double ocy = sa * cx + ca * cy + invTy;
 
-        var result = new HandResult { Confidence = conf, ImageW = sw, ImageH = sh };
+        result.Confidence = conf;
+        result.ImageW = sw;
+        result.ImageH = sh;
         float worldEnergy = 0f;
         for (int i = 0; i < 21; i++)
         {
@@ -534,12 +610,14 @@ public sealed class HandGestureRecognizer : IDisposable
             worldEnergy += Math.Abs(wx) + Math.Abs(wy) + Math.Abs(wz);
         }
         result.HasWorld = worldEnergy > 1e-4f;
-        _ = handedness;
         return result;
     }
 
-    /// <summary>Кроп области ладони с расширением и дополнением до квадрата (аналог _cropAndPadFromPalm).</summary>
-    private static CropResult CropAndPad(byte[] rgb, int w, int h, float x1, float y1, float x2, float y2, bool forRotation)
+    /// <summary>
+    /// Кроп области ладони с расширением и дополнением до квадрата (аналог _cropAndPadFromPalm).
+    /// Результат пишется в переиспользуемый буфер dst (память выделяется только при росте размера кропа).
+    /// </summary>
+    private static bool CropAndPad(byte[] rgb, int w, int h, float x1, float y1, float x2, float y2, bool forRotation, CropBuffer dst)
     {
         float shiftX = 0f;
         float shiftY = forRotation ? 0f : -0.4f;
@@ -557,24 +635,36 @@ public sealed class HandGestureRecognizer : IDisposable
         int iy2 = Math.Clamp((int)y2, 0, h);
         int cropW = ix2 - ix1, cropH = iy2 - iy1;
         if (cropW <= 0 || cropH <= 0)
-            return new CropResult(Array.Empty<byte>(), 0, 0, 0, 0, 0, 0, 0);
+        {
+            dst.Size = 0;
+            return false;
+        }
 
         int side = forRotation ? (int)Math.Sqrt((double)cropW * cropW + (double)cropH * cropH) : Math.Max(cropW, cropH);
         if (side < 1) side = 1;
         int padW = side - cropW, padH = side - cropH;
         int left = padW / 2, top = padH / 2;
-        var dst = new byte[side * side * 3];
+        int need = side * side * 3;
+        if (dst.Rgb.Length < need) dst.Rgb = new byte[need];
+        else Array.Clear(dst.Rgb, 0, need); // поля кропа всегда чёрные, без остатков прошлого кадра
         for (int row = 0; row < cropH; row++)
         {
             int srcRow = ((iy1 + row) * w + ix1) * 3;
             int dstRow = ((top + row) * side + left) * 3;
-            Buffer.BlockCopy(rgb, srcRow, dst, dstRow, cropW * 3);
+            Buffer.BlockCopy(rgb, srcRow, dst.Rgb, dstRow, cropW * 3);
         }
-        return new CropResult(dst, side, ix1, iy1, ix2, iy2, ix1 - left, iy1 - top);
+        dst.Size = side;
+        dst.X1 = ix1;
+        dst.Y1 = iy1;
+        dst.X2 = ix2;
+        dst.Y2 = iy2;
+        dst.BiasX = ix1 - left;
+        dst.BiasY = iy1 - top;
+        return true;
     }
 
-    /// <summary>Аффинное вращение RGB-изображения (билинейно, за границами — чёрный).</summary>
-    private static byte[] RotateRgb(byte[] src, int w, int h, double m00, double m01, double m02, double m10, double m11, double m12)
+    /// <summary>Аффинное вращение RGB-изображения (билинейно, за границами — чёрный) в переиспользуемый буфер _rotated.</summary>
+    private byte[] RotateRgb(byte[] src, int w, int h, double m00, double m01, double m02, double m10, double m11, double m12)
     {
         // Inverse of [[m00, m01, m02], [m10, m11, m12]] with rotation matrix scale 1
         double det = m00 * m11 - m01 * m10;
@@ -584,7 +674,9 @@ public sealed class HandGestureRecognizer : IDisposable
         double itx = -(i00 * m02 + i01 * m12);
         double ity = -(i10 * m02 + i11 * m12);
 
-        var dst = new byte[w * h * 3];
+        int need = w * h * 3;
+        if (_rotated.Length < need) _rotated = new byte[need];
+        var dst = _rotated;
         int di = 0;
         for (int y = 0; y < h; y++)
         {
@@ -592,7 +684,13 @@ public sealed class HandGestureRecognizer : IDisposable
             {
                 double sx = i00 * x + i01 * y + itx;
                 double sy = i10 * x + i11 * y + ity;
-                if (sx < 0 || sy < 0 || sx > w - 1 || sy > h - 1) continue;
+                if (sx < 0 || sy < 0 || sx > w - 1 || sy > h - 1)
+                {
+                    dst[di] = 0;
+                    dst[di + 1] = 0;
+                    dst[di + 2] = 0;
+                    continue;
+                }
                 SampleRgb(src, w, h, (float)sx, (float)sy, out float r, out float g, out float b, false);
                 dst[di] = (byte)Math.Clamp((int)MathF.Round(r), 0, 255);
                 dst[di + 1] = (byte)Math.Clamp((int)MathF.Round(g), 0, 255);
