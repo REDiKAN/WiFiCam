@@ -359,6 +359,7 @@ public static class Loc
         ["Волна"] = "Wave",
         ["Пульс"] = "Pulse",
         ["Спектр — столбики по частотам; Волна — осциллограмма; Пульс — радиальные столбики по кругу."] = "Spectrum — frequency bars; Wave — oscilloscope line; Pulse — radial bars in a circle.",
+        ["Полупрозрачная тёмная подложка под сигналограммой"] = "Translucent dark backdrop behind the visualizer",
         ["Положение и поворот"] = "Position and rotation",
         ["Размер"] = "Size",
         ["Поворот"] = "Rotation",

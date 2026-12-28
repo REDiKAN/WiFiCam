@@ -38,6 +38,7 @@ public sealed class ShutterRenderer : IDisposable
     private bool _cfgShowSig;
     private string _cfgSigPreset = "";
     private double _cfgSigX, _cfgSigY, _cfgSigSize, _cfgSigRot;
+    private bool _cfgSigBackdrop = true;
     private volatile bool _force = true;
     private long _lastVisualMs;
 
@@ -87,6 +88,7 @@ public sealed class ShutterRenderer : IDisposable
         bool showSig = cfg.ShowSignalgram;
         string sigPreset = cfg.SignalgramPreset == "wave" || cfg.SignalgramPreset == "pulse" ? cfg.SignalgramPreset : "bars";
         double sigX = cfg.SignalgramX, sigY = cfg.SignalgramY, sigSize = cfg.SignalgramSize, sigRot = cfg.SignalgramRotation;
+        bool sigBackdrop = cfg.SignalgramBackdrop;
 
         bool force = _force;
         if (force) _force = false;
@@ -97,7 +99,8 @@ public sealed class ShutterRenderer : IDisposable
                     _cfgBgPath == bgPath && _cfgBgMode == bgMode &&
                     _cfgTimerText == timerText && _bgStamp == bgStamp &&
                     _cfgShowSig == showSig && _cfgSigPreset == sigPreset &&
-                    _cfgSigX == sigX && _cfgSigY == sigY && _cfgSigSize == sigSize && _cfgSigRot == sigRot;
+                    _cfgSigX == sigX && _cfgSigY == sigY && _cfgSigSize == sigSize && _cfgSigRot == sigRot &&
+                    _cfgSigBackdrop == sigBackdrop;
         if (same)
         {
             if (!showSig) return false;
@@ -117,6 +120,7 @@ public sealed class ShutterRenderer : IDisposable
         _cfgSigY = sigY;
         _cfgSigSize = sigSize;
         _cfgSigRot = sigRot;
+        _cfgSigBackdrop = sigBackdrop;
         _lastVisualMs = now;
 
         try
@@ -333,7 +337,7 @@ public sealed class ShutterRenderer : IDisposable
         }
 
         if (_cfgShowSig)
-            _signalPainter.Draw(g, w, h, _cfgSigPreset, _cfgSigX, _cfgSigY, _cfgSigSize, _cfgSigRot, meter);
+            _signalPainter.Draw(g, w, h, _cfgSigPreset, _cfgSigX, _cfgSigY, _cfgSigSize, _cfgSigRot, meter, _cfgSigBackdrop);
 
         g.Flush(FlushIntention.Sync);
     }

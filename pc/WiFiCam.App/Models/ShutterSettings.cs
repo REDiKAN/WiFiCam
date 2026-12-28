@@ -45,6 +45,9 @@ public sealed class ShutterSettings
     /// <summary>Поворот сигналограммы по часовой стрелке, градусы (0..360).</summary>
     public double SignalgramRotation { get; set; }
 
+    /// <summary>Полупрозрачная тёмная подложка под сигналограммой (false — рисовать без фона).</summary>
+    public bool SignalgramBackdrop { get; set; } = true;
+
     /// <summary>Есть ли на шторке что-то кроме чёрного кадра (по этим данным прячется бейдж на превью).</summary>
     [JsonIgnore]
     public bool HasContent =>
@@ -82,5 +85,5 @@ public sealed class ShutterSettings
         ShowSignalgram == other.ShowSignalgram && MicDeviceName == other.MicDeviceName &&
         SignalgramPreset == other.SignalgramPreset && SignalgramX == other.SignalgramX &&
         SignalgramY == other.SignalgramY && SignalgramSize == other.SignalgramSize &&
-        SignalgramRotation == other.SignalgramRotation;
+        SignalgramRotation == other.SignalgramRotation && SignalgramBackdrop == other.SignalgramBackdrop;
 }

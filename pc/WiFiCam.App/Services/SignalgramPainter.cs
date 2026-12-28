@@ -55,7 +55,7 @@ public sealed class SignalgramPainter
 
     /// <summary>Рисует сигналограмму на Graphics (координаты кадра frameW×frameH).</summary>
     public void Draw(Graphics g, int frameW, int frameH, string? preset, double xPct, double yPct,
-        double sizePct, double rotation, MicrophoneMeter? meter)
+        double sizePct, double rotation, MicrophoneMeter? meter, bool backdrop = true)
     {
         var (sw, sh, _) = WidgetSize(frameW, preset, sizePct);
         float cx = (float)(xPct / 100.0 * frameW);
@@ -84,13 +84,13 @@ public sealed class SignalgramPainter
             switch (preset)
             {
                 case "wave":
-                    DrawWave(g, sw, sh, _wave);
+                    DrawWave(g, sw, sh, _wave, backdrop);
                     break;
                 case "pulse":
-                    DrawPulse(g, sw, _bands, level);
+                    DrawPulse(g, sw, _bands, level, backdrop);
                     break;
                 default:
-                    DrawBars(g, sw, sh, _bands);
+                    DrawBars(g, sw, sh, _bands, backdrop);
                     break;
             }
         }
@@ -123,11 +123,14 @@ public sealed class SignalgramPainter
     }
 
     /// <summary>Пресет «Спектр»: 20 столбиков по частотам, растут снизу вверх, градиент фиолетовый → голубой.</summary>
-    private static void DrawBars(Graphics g, float w, float h, float[] bands)
+    private static void DrawBars(Graphics g, float w, float h, float[] bands, bool backdrop)
     {
         float pad = Math.Max(5f, w * 0.025f);
-        using (var bg = new SolidBrush(Color.FromArgb(100, 0, 0, 0)))
+        if (backdrop)
+        {
+            using var bg = new SolidBrush(Color.FromArgb(100, 0, 0, 0));
             FillRoundedRect(g, bg, new RectangleF(-w / 2f - pad, -h / 2f - pad, w + 2 * pad, h + 2 * pad), h * 0.22f);
+        }
 
         int n = bands.Length;
         float slot = w / n;
@@ -146,11 +149,14 @@ public sealed class SignalgramPainter
     }
 
     /// <summary>Пресет «Волна»: осциллограмма последних отсчётов с мягким свечением и осевой линией.</summary>
-    private static void DrawWave(Graphics g, float w, float h, float[] wave)
+    private static void DrawWave(Graphics g, float w, float h, float[] wave, bool backdrop)
     {
         float pad = Math.Max(5f, w * 0.025f);
-        using (var bg = new SolidBrush(Color.FromArgb(100, 0, 0, 0)))
+        if (backdrop)
+        {
+            using var bg = new SolidBrush(Color.FromArgb(100, 0, 0, 0));
             FillRoundedRect(g, bg, new RectangleF(-w / 2f - pad, -h / 2f - pad, w + 2 * pad, h + 2 * pad), h * 0.30f);
+        }
 
         using (var mid = new Pen(Color.FromArgb(70, 255, 255, 255), Math.Max(1f, h * 0.015f)))
             g.DrawLine(mid, -w / 2f, 0f, w / 2f, 0f);
@@ -184,11 +190,14 @@ public sealed class SignalgramPainter
     }
 
     /// <summary>Пресет «Пульс»: радиальные столбики по кругу (чередование голубого и сиреневого) и пульсирующий центр.</summary>
-    private static void DrawPulse(Graphics g, float diameter, float[] bands, float level)
+    private static void DrawPulse(Graphics g, float diameter, float[] bands, float level, bool backdrop)
     {
         float r = diameter / 2f;
-        using (var bg = new SolidBrush(Color.FromArgb(100, 0, 0, 0)))
+        if (backdrop)
+        {
+            using var bg = new SolidBrush(Color.FromArgb(100, 0, 0, 0));
             g.FillEllipse(bg, -r, -r, diameter, diameter);
+        }
 
         float r0 = r * 0.50f;
         float maxLen = r * 0.36f;

@@ -805,6 +805,8 @@
                                 <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
                                            Margin="0,8,0,0" LineHeight="16"
                                            Text="Спектр — столбики по частотам; Волна — осциллограмма; Пульс — радиальные столбики по кругу."/>
+                                <CheckBox x:Name="ShutterSigBackdropCheck" Content="Полупрозрачная тёмная подложка под сигналограммой"
+                                          Style="{StaticResource DarkCheck}" Margin="0,8,0,0" Click="Shutter_Changed"/>
                                 <TextBlock Text="Положение и поворот" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,12,0,4"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions>
@@ -934,6 +936,8 @@
                                 <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
                                            Margin="0,8,0,0" LineHeight="16"
                                            Text="Спектр — столбики по частотам; Волна — осциллограмма; Пульс — радиальные столбики по кругу."/>
+                                <CheckBox x:Name="VoiceBackdropCheck" Content="Полупрозрачная тёмная подложка под сигналограммой"
+                                          Style="{StaticResource DarkCheck}" Margin="0,8,0,0" Click="Voice_Changed"/>
                                 <TextBlock Text="Положение и поворот" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,12,0,4"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions>

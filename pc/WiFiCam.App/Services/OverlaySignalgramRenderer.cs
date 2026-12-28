@@ -24,6 +24,7 @@ public sealed class OverlaySignalgramRenderer : IDisposable
     private int _w, _h;
     private string _preset = "";
     private double _x, _y, _size, _rot;
+    private bool _backdrop = true;
     private long _lastDrawMs;
     private volatile bool _force = true;
 
@@ -43,12 +44,14 @@ public sealed class OverlaySignalgramRenderer : IDisposable
         double y = double.IsFinite(cfg.Y) ? Math.Clamp(cfg.Y, 0, 100) : 84;
         double size = double.IsFinite(cfg.Size) ? Math.Clamp(cfg.Size, 5, 100) : 35;
         double rot = double.IsFinite(cfg.Rotation) ? ((cfg.Rotation % 360) + 360) % 360 : 0;
+        bool backdrop = cfg.Backdrop;
 
         bool force = _force;
         if (force) _force = false;
         long now = Environment.TickCount64;
         bool same = !force && _hasCfg && _canvas != null && _w == w && _h == h &&
-                    _preset == preset && _x == x && _y == y && _size == size && _rot == rot;
+                    _preset == preset && _x == x && _y == y && _size == size && _rot == rot &&
+                    _backdrop == backdrop;
 
         if (!same)
         {
@@ -60,11 +63,12 @@ public sealed class OverlaySignalgramRenderer : IDisposable
             _y = y;
             _size = size;
             _rot = rot;
+            _backdrop = backdrop;
             _lastDrawMs = now;
             try
             {
                 EnsureSurface(w, h);
-                Redraw(w, h, preset, x, y, size, rot, meter);
+                Redraw(w, h, preset, x, y, size, rot, backdrop, meter);
             }
             catch (Exception ex)
             {
@@ -77,7 +81,7 @@ public sealed class OverlaySignalgramRenderer : IDisposable
             _lastDrawMs = now;
             try
             {
-                Redraw(w, h, preset, x, y, size, rot, meter);
+                Redraw(w, h, preset, x, y, size, rot, backdrop, meter);
             }
             catch (Exception ex)
             {
@@ -105,14 +109,14 @@ public sealed class OverlaySignalgramRenderer : IDisposable
         _boxStride = 0;
     }
 
-    private void Redraw(int w, int h, string preset, double x, double y, double size, double rot, MicrophoneMeter? meter)
+    private void Redraw(int w, int h, string preset, double x, double y, double size, double rot, bool backdrop, MicrophoneMeter? meter)
     {
         var g = _g;
         var canvas = _canvas;
         if (g == null || canvas == null) return;
 
         g.Clear(Color.Transparent);
-        _painter.Draw(g, w, h, preset, x, y, size, rot, meter);
+        _painter.Draw(g, w, h, preset, x, y, size, rot, meter, backdrop);
         g.Flush(FlushIntention.Sync);
 
         var bounds = SignalgramPainter.ComputeBounds(w, h, preset, x, y, size, rot);

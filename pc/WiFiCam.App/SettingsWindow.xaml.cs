@@ -426,6 +426,7 @@ public partial class SettingsWindow : Window
         ShutterTimerCheck.IsChecked = sh.ShowTimer;
         ShutterBgModeCombo.SelectedIndex = sh.BackgroundMode == "fit" ? 1 : 0;
         ShutterSigCheck.IsChecked = sh.ShowSignalgram;
+        ShutterSigBackdropCheck.IsChecked = sh.SignalgramBackdrop;
         SetSlider(SigXSlider, sh.SignalgramX);
         SetSlider(SigYSlider, sh.SignalgramY);
         SetSlider(SigSizeSlider, sh.SignalgramSize);
@@ -496,6 +497,7 @@ public partial class SettingsWindow : Window
     {
         var sg = S.Signalgram;
         VoiceEnabledCheck.IsChecked = sg.Enabled;
+        VoiceBackdropCheck.IsChecked = sg.Backdrop;
         SetSlider(VoiceXSlider, sg.X);
         SetSlider(VoiceYSlider, sg.Y);
         SetSlider(VoiceSizeSlider, sg.Size);
@@ -568,7 +570,8 @@ public partial class SettingsWindow : Window
             X = VoiceXSlider.Value,
             Y = VoiceYSlider.Value,
             Size = VoiceSizeSlider.Value,
-            Rotation = VoiceRotSlider.Value
+            Rotation = VoiceRotSlider.Value,
+            Backdrop = VoiceBackdropCheck.IsChecked == true
         };
         sg.Normalize();
         return sg;
@@ -606,7 +609,8 @@ public partial class SettingsWindow : Window
                     SignalgramX = cfg.X,
                     SignalgramY = cfg.Y,
                     SignalgramSize = cfg.Size,
-                    SignalgramRotation = cfg.Rotation
+                    SignalgramRotation = cfg.Rotation,
+                    SignalgramBackdrop = cfg.Backdrop
                 };
                 sh.Normalize();
                 _voiceFallbackPreview.RenderBgra(_previewBitmap.BackBuffer, _previewBitmap.BackBufferStride,
@@ -675,7 +679,8 @@ public partial class SettingsWindow : Window
             SignalgramX = SigXSlider.Value,
             SignalgramY = SigYSlider.Value,
             SignalgramSize = SigSizeSlider.Value,
-            SignalgramRotation = SigRotSlider.Value
+            SignalgramRotation = SigRotSlider.Value,
+            SignalgramBackdrop = ShutterSigBackdropCheck.IsChecked == true
         };
         sh.Normalize();
         return sh;

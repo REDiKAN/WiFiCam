@@ -27,6 +27,9 @@ public sealed class SignalgramSettings
     /// <summary>Поворот сигналограммы по часовой стрелке, градусы (0..360).</summary>
     public double Rotation { get; set; }
 
+    /// <summary>Полупрозрачная тёмная подложка под сигналограммой (false — рисовать без фона).</summary>
+    public bool Backdrop { get; set; } = true;
+
     public void Normalize()
     {
         MicDeviceName = (MicDeviceName ?? "").Trim();
@@ -48,5 +51,6 @@ public sealed class SignalgramSettings
 
     public bool SameAs(SignalgramSettings other) =>
         Enabled == other.Enabled && MicDeviceName == other.MicDeviceName && Preset == other.Preset &&
-        X == other.X && Y == other.Y && Size == other.Size && Rotation == other.Rotation;
+        X == other.X && Y == other.Y && Size == other.Size && Rotation == other.Rotation &&
+        Backdrop == other.Backdrop;
 }
