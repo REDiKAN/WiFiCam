@@ -13,8 +13,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Base64
 import android.util.Log
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
@@ -57,7 +59,8 @@ class StreamServer(
     private val host: Handler,
     private val onState: (UiState) -> Unit,
     private val displayRotationDegrees: () -> Int,
-    private val requestProjection: (() -> Unit)? = null
+    private val requestProjection: (() -> Unit)? = null,
+    private val passwordProvider: () -> String = { "" }
 ) {
     companion object {
         const val DISCOVERY_PORT = 45890
@@ -67,10 +70,14 @@ class StreamServer(
         private const val MSG_HELLO = 0x01
         private const val MSG_CONTROL = 0x02
         private const val MSG_STATUS = 0x03
+        private const val MSG_AUTH_INIT = 0x04
+        private const val MSG_AUTH_CHALLENGE = 0x05
+        private const val MSG_AUTH_FINISH = 0x06
         private const val MSG_VIDEO = 0x10
         private const val MSG_CONFIG = 0x11
         private const val MSG_AUDIO = 0x12
         private const val MSG_AUDIO_CONFIG = 0x13
+        private const val MSG_ERROR = 0x7F
         private const val TAG = "WiFiCamServer"
     }
 
@@ -206,6 +213,12 @@ class StreamServer(
         private var encoder: CameraEncoder? = null
         private var selectedCamera = "front"
 
+        // Шифрование потока (AES-256-GCM после парольного рукопожатия)
+        @Volatile
+        private var encrypted = false
+        private var sendCipher: AesGcmDirection? = null
+        private var recvCipher: AesGcmDirection? = null
+
         // Номер текущего пайплайна: callback'и от старого (остановленного) энкодера игнорируются
         @Volatile
         private var pipelineGeneration = 0
@@ -282,8 +295,24 @@ class StreamServer(
         fun run() {
             socket.tcpNoDelay = true
             socket.sendBufferSize = 1 shl 20
+            try { socket.soTimeout = 15000 } catch (_: Exception) {}
 
-            val hello = readFrame() ?: return
+            val password = passwordProvider().trim()
+            var first = readFrame() ?: return
+            if (first.first == MSG_AUTH_INIT) {
+                first = handleAuthInit(first.second, password) ?: return
+            } else if (first.first == MSG_HELLO) {
+                if (password.isNotEmpty()) {
+                    // Старый ПК без шифрования: при заданном пароле не пускаем.
+                    sendError("Требуется пароль для подключения")
+                    return
+                }
+            } else {
+                return
+            }
+            try { socket.soTimeout = 0 } catch (_: Exception) {}
+
+            val hello = first
             if (hello.first != MSG_HELLO) return
             val json = try {
                 JSONObject(String(hello.second, Charsets.UTF_8))
@@ -365,6 +394,76 @@ class StreamServer(
                     }
                 }
             }
+        }
+
+        /**
+         * Парольное рукопожатие (PC→телефон AUTH_INIT 0x04, телефон→ПК AUTH_CHALLENGE 0x05, ПК→телефон AUTH_FINISH 0x06).
+         * При успехе включает шифрование AES-256-GCM для всех последующих сообщений и возвращает расшифрованный HELLO.
+         */
+        private fun handleAuthInit(payload: ByteArray, password: String): Pair<Int, ByteArray>? {
+            if (password.isEmpty()) {
+                sendError("На телефоне не задан пароль доступа — задайте пароль в приложении WiFiCam")
+                return null
+            }
+            try {
+                val obj = JSONObject(String(payload, Charsets.UTF_8))
+                val iter = obj.optInt("iter", 0)
+                if (iter < 10000 || iter > 1_000_000) {
+                    sendError("Некорректные параметры шифрования")
+                    return null
+                }
+                val salt = Base64.decode(obj.optString("salt", ""), Base64.DEFAULT)
+                val clientNonce = Base64.decode(obj.optString("nonce", ""), Base64.DEFAULT)
+                if (salt.size < 8 || clientNonce.size < 8) {
+                    sendError("Некорректные параметры шифрования")
+                    return null
+                }
+
+                val master = StreamCrypto.pbkdf2(password, salt, iter, 256)
+                val serverNonce = StreamCrypto.randomBytes(16)
+                val serverProof = StreamCrypto.hmacSha256(
+                    master, StreamCrypto.utf8("server"), salt, clientNonce, serverNonce
+                )
+                val challenge = JSONObject()
+                    .put("nonce", Base64.encodeToString(serverNonce, Base64.NO_WRAP))
+                    .put("proof", Base64.encodeToString(serverProof, Base64.NO_WRAP))
+                    .toString()
+                send(MSG_AUTH_CHALLENGE, challenge.toByteArray(Charsets.UTF_8))
+
+                val fin = readFrame()
+                if (fin == null || fin.first != MSG_AUTH_FINISH) {
+                    sendError("Ожидался ответ аутентификации")
+                    return null
+                }
+                val finObj = JSONObject(String(fin.second, Charsets.UTF_8))
+                val clientProof = Base64.decode(finObj.optString("proof", ""), Base64.DEFAULT)
+                val expected = StreamCrypto.hmacSha256(
+                    master, StreamCrypto.utf8("client"), salt, clientNonce, serverNonce
+                )
+                if (!MessageDigest.isEqual(expected, clientProof)) {
+                    Thread.sleep(300)
+                    sendError("Неверный пароль для подключения")
+                    return null
+                }
+
+                val kC2s = StreamCrypto.hmacSha256(master, StreamCrypto.utf8("client-to-server"))
+                val kS2c = StreamCrypto.hmacSha256(master, StreamCrypto.utf8("server-to-client"))
+                recvCipher = AesGcmDirection(kC2s)
+                sendCipher = AesGcmDirection(kS2c)
+                encrypted = true
+                Log.d(TAG, "encrypted stream enabled")
+                val hello = readFrame() ?: return null
+                return hello
+            } catch (_: Exception) {
+                try { sendError("Ошибка установки шифрования") } catch (_: Exception) {}
+                return null
+            }
+        }
+
+        private fun sendError(message: String) {
+            try {
+                send(MSG_ERROR, JSONObject().put("error", message).toString().toByteArray(Charsets.UTF_8))
+            } catch (_: Exception) {}
         }
 
         fun shutdown() {
@@ -827,13 +926,19 @@ class StreamServer(
             synchronized(writeLock) {
                 if (closed) return
                 try {
+                    val data = if (encrypted) {
+                        val c = sendCipher
+                        if (c != null) c.encrypt(type, payload) else payload
+                    } else {
+                        payload
+                    }
                     output.write(type)
-                    val n = payload.size
+                    val n = data.size
                     output.write(n and 0xFF)
                     output.write((n ushr 8) and 0xFF)
                     output.write((n ushr 16) and 0xFF)
                     output.write((n ushr 24) and 0xFF)
-                    output.write(payload)
+                    output.write(data)
                     output.flush()
                 } catch (_: Exception) {
                     closed = true
@@ -892,9 +997,14 @@ class StreamServer(
                 ((b[1].toInt() and 0xFF) shl 8) or
                 ((b[2].toInt() and 0xFF) shl 16) or
                 ((b[3].toInt() and 0xFF) shl 24)
-            if (len < 0 || len > 1_000_000) return null
+            if (len < 0 || len > 2_000_000) return null
             val payload = ByteArray(len)
             try { input.readFully(payload) } catch (_: Exception) { return null }
+            if (encrypted) {
+                val c = recvCipher ?: return null
+                val plain = try { c.decrypt(type, payload) } catch (_: Exception) { return null }
+                return type to plain
+            }
             return type to payload
         }
     }

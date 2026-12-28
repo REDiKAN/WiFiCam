@@ -168,6 +168,18 @@
             <Setter Property="VerticalContentAlignment" Value="Center"/>
         </Style>
 
+        <Style x:Key="DarkPasswordBox" TargetType="PasswordBox">
+            <Setter Property="Background" Value="{DynamicResource InputBgBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource ControlBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="7,5"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+
         <Style x:Key="DarkComboItem" TargetType="ComboBoxItem">
             <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
             <Setter Property="Background" Value="Transparent"/>
@@ -376,6 +388,33 @@
                                       Style="{StaticResource DarkCheck}" Margin="0,12,0,0" Click="AdaptiveCheck_Click"/>
                             <TextBlock Text="Смена разрешения/кодека применяется с переподключением к телефону."
                                        Foreground="{DynamicResource MutedBrush}" FontSize="11.5" Margin="0,10,0,0"/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="БЕЗОПАСНОСТЬ СОЕДИНЕНИЯ" Style="{StaticResource SectionTitle}"/>
+                            <CheckBox x:Name="EncryptCheck" Content="Требовать пароль и шифровать поток (AES-256-GCM)"
+                                      Style="{StaticResource DarkCheck}" Margin="0,0,0,0" Click="Security_Changed"/>
+                            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12"
+                                       Margin="0,10,0,6"
+                                       Text="Пароль для подключения (должен совпадать с паролем в приложении WiFiCam на телефоне)"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="250"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <PasswordBox x:Name="StreamPasswordBox" Grid.Column="0" Style="{StaticResource DarkPasswordBox}"
+                                             PasswordChanged="Security_Changed"/>
+                                <TextBox x:Name="StreamPasswordText" Grid.Column="0" Style="{StaticResource DarkBox}"
+                                         Height="34" Visibility="Collapsed" TextChanged="SecurityText_Changed"/>
+                                <CheckBox x:Name="ShowPasswordCheck" Grid.Column="1" Content="Показать"
+                                          Style="{StaticResource DarkCheck}" Margin="10,4,0,0" Click="ShowPassword_Click"/>
+                            </Grid>
+                            <TextBlock x:Name="SecurityHintText" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}"
+                                       FontSize="11.5" Margin="0,8,0,0" LineHeight="16"/>
+                            <TextBlock x:Name="ConnectionSecurityText" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}"
+                                       FontSize="12" Margin="0,8,0,0" LineHeight="17" Text="Нет подключения."/>
                         </StackPanel>
                     </Border>
 

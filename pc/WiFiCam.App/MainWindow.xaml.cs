@@ -260,7 +260,9 @@ public partial class MainWindow : Window
         var hello = new HelloConfig(w, h, fps, bitrate, _selectedCamera, codec);
         ResetStreamStats(bitrate, fps);
         _streamingSinceUtc = DateTime.MaxValue;
-        Log.Write($"StartConnect {phone.Name} {phone.Ip}:{phone.Port} hello={w}x{h}@{fps} cam={_selectedCamera} codec={codec} bitrate={bitrate} adaptive={_settings.AdaptiveBitrate} power={_powerMode}");
+        bool encrypt = _settings.EncryptStream;
+        string streamPassword = _settings.StreamPassword;
+        Log.Write($"StartConnect {phone.Name} {phone.Ip}:{phone.Port} hello={w}x{h}@{fps} cam={_selectedCamera} codec={codec} bitrate={bitrate} adaptive={_settings.AdaptiveBitrate} power={_powerMode} encrypt={encrypt}");
         var client = new StreamClient(_pipeline, _audio);
         _client = client;
 
@@ -280,7 +282,7 @@ public partial class MainWindow : Window
         {
             try
             {
-                client.Connect(host, port, hello);
+                client.Connect(host, port, hello, encrypt, streamPassword);
                 Dispatcher.InvokeAsync(() => OnConnectResult(client, null));
             }
             catch (Exception ex)
@@ -304,6 +306,10 @@ public partial class MainWindow : Window
             _client = null;
             _connected = false;
             _streaming = false;
+            // При ошибке пароля/шифрования не долбим телефон каждую секунду — выдерживаем паузу.
+            if (error.Contains("пароль", StringComparison.OrdinalIgnoreCase) ||
+                error.Contains("шифрован", StringComparison.OrdinalIgnoreCase))
+                _lastAttemptUtc = DateTime.UtcNow.AddSeconds(4);
             ResetFocusExposure();
             client.Stop();
             _pipeline.Clear();
@@ -313,7 +319,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        Log.Write("Connect OK");
+        Log.Write($"Connect OK encrypted={client.Encrypted}");
         _connected = true;
         _lastError = null;
         _settings.LastPhoneId = _targetId;
@@ -375,6 +381,7 @@ public partial class MainWindow : Window
     private void OnClientError(StreamClient client, string message)
     {
         if (!ReferenceEquals(client, _client)) return;
+        Log.Write($"ClientError: {message}");
         _lastError = message;
         RefreshStatus();
     }
@@ -467,6 +474,7 @@ public partial class MainWindow : Window
                 string cam = _activeCamera == "back" ? "основная" : "фронтальная";
                 detail = $"Камера: {cam} · {_pipeline.Width}×{_pipeline.Height} · {_pipeline.Fps} к/с";
                 if (_powerMode == PowerMode.Reduced) detail += " · экономия батареи";
+                if (_client?.Encrypted == true) detail += " · защищено (AES-256-GCM)";
             }
             else if (_connected)
             {
@@ -475,6 +483,7 @@ public partial class MainWindow : Window
                 detail = string.IsNullOrEmpty(_lastError)
                     ? "Ожидание видеопотока…"
                     : $"Ошибка камеры на телефоне: {_lastError}";
+                if (_client?.Encrypted == true) detail += " · защищено (AES-256-GCM)";
             }
             else if (targetPresent)
             {

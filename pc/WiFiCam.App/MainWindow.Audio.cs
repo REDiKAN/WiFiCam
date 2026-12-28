@@ -63,6 +63,31 @@ public partial class MainWindow
         _client.SendAudio(active, _settings.AudioSource);
     }
 
+    // ------------------------------------------------------------ защита соединения
+
+    /// <summary>Сохраняет настройки шифрования потока (применяются при следующем подключении).</summary>
+    internal void UpdateSecuritySettings(bool enabled, string password)
+    {
+        string pwd = (password ?? "").Trim();
+        if (_settings.EncryptStream == enabled && _settings.StreamPassword == pwd) return;
+        _settings.EncryptStream = enabled;
+        _settings.StreamPassword = pwd;
+        _settingsService.Save(_settings);
+        Log.Write($"Security: encrypt={enabled} pwdLen={pwd.Length}");
+    }
+
+    /// <summary>Текущее состояние защиты соединения для вкладки «Общие».</summary>
+    internal string ConnectionSecurityText
+    {
+        get
+        {
+            if (_client == null || !_connected) return "Нет подключения.";
+            return _client.Encrypted
+                ? "Текущее соединение защищено: AES-256-GCM."
+                : "Текущее соединение не защищено — поток передаётся открыто.";
+        }
+    }
+
     // ------------------------------------------------------------ тема интерфейса
 
     /// <summary>Применяет и сохраняет тему оформления (вкладка «Темы»).</summary>

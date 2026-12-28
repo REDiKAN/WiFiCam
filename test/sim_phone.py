@@ -12,6 +12,9 @@
 Использование:  python sim_phone.py [--name "SimPhone (тест)"] [--id sim-phone]
 """
 import argparse
+import base64
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -22,10 +25,16 @@ import sys
 import threading
 import time
 
+try:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+except Exception:  # cryptography не установлена — режим --password будет недоступен
+    AESGCM = None
+
 DISCOVERY_PORT = 45890
 VIDEO_PORT = 45891
 DISCOVER_REQUEST = b"WIFICAM_DISCOVER_V1"
 MSG_HELLO, MSG_CONTROL, MSG_STATUS, MSG_VIDEO, MSG_CONFIG, MSG_ERROR = 0x01, 0x02, 0x03, 0x10, 0x11, 0x7F
+MSG_AUTH_INIT, MSG_AUTH_CHALLENGE, MSG_AUTH_FINISH = 0x04, 0x05, 0x06
 MSG_AUDIO, MSG_AUDIO_CONFIG = 0x12, 0x13
 
 
@@ -330,6 +339,12 @@ class SimConnection:
         self.audio_worker = None
         self.audio_requested = False
         self.audio_source = "mic"
+        # Шифрование потока (AES-256-GCM после парольного рукопожатия)
+        self.encrypted = False
+        self.send_cipher = None
+        self.recv_cipher = None
+        self.send_seq = 0
+        self.recv_seq = 0
         # Питание/температура (для проверки «Экономии батареи»)
         self.battery = args.battery
         self.charging = args.charging
@@ -349,14 +364,96 @@ class SimConnection:
         self.streaming = True
 
     def send(self, t, payload):
-        data = pack_frame(t, payload)
         with self.send_lock:
             if self.closed:
                 return
+            data_payload = payload
+            if self.encrypted:
+                if self.send_cipher is None:
+                    return
+                nonce = b"\x00\x00\x00\x00" + struct.pack(">Q", self.send_seq)
+                data_payload = self.send_cipher.encrypt(nonce, payload, bytes([t]))
+                self.send_seq += 1
+            data = pack_frame(t, data_payload)
             try:
                 self.sock.sendall(data)
             except OSError:
                 self.closed = True
+
+    def send_error(self, message):
+        self.send(MSG_ERROR, json.dumps({"error": message}, ensure_ascii=False).encode("utf-8"))
+
+    def read_protocol_frame(self):
+        """Читает кадр и расшифровывает payload, если шифрование включено."""
+        fr = self.reader.read_frame()
+        if fr is None:
+            return None
+        t, payload = fr
+        if self.encrypted:
+            if self.recv_cipher is None:
+                return None
+            try:
+                nonce = b"\x00\x00\x00\x00" + struct.pack(">Q", self.recv_seq)
+                payload = self.recv_cipher.decrypt(nonce, payload, bytes([t]))
+                self.recv_seq += 1
+            except Exception:
+                self.closed = True
+                return None
+        return t, payload
+
+    def handle_auth_init(self, payload, password):
+        """Парольное рукопожатие как в Android StreamServer.kt; возвращает расшифрованный HELLO или None."""
+        if AESGCM is None:
+            self.send_error("На телефоне (симуляторе) нет AES-GCM")
+            return None
+        if not password:
+            self.send_error("На телефоне не задан пароль доступа — задайте пароль в приложении WiFiCam")
+            return None
+        try:
+            obj = json.loads(payload.decode("utf-8"))
+            iterations = int(obj.get("iter", 0))
+            if iterations < 10000 or iterations > 1_000_000:
+                raise ValueError("iter")
+            salt = base64.b64decode(obj.get("salt", ""))
+            client_nonce = base64.b64decode(obj.get("nonce", ""))
+            if len(salt) < 8 or len(client_nonce) < 8:
+                raise ValueError("nonce")
+        except Exception:
+            self.send_error("Некорректные параметры шифрования")
+            return None
+
+        master = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations, 32)
+        server_nonce = os.urandom(16)
+        server_proof = hmac.new(master, b"server" + salt + client_nonce + server_nonce, hashlib.sha256).digest()
+        self.send(MSG_AUTH_CHALLENGE, json.dumps({
+            "nonce": base64.b64encode(server_nonce).decode("ascii"),
+            "proof": base64.b64encode(server_proof).decode("ascii"),
+        }).encode("utf-8"))
+
+        fin = self.reader.read_frame()  # AUTH_FINISH ещё plaintext
+        if fin is None or fin[0] != MSG_AUTH_FINISH:
+            self.send_error("Ожидался ответ аутентификации")
+            return None
+        try:
+            fin_obj = json.loads(fin[1].decode("utf-8"))
+            client_proof = base64.b64decode(fin_obj.get("proof", ""))
+        except Exception:
+            client_proof = b""
+        expected = hmac.new(master, b"client" + salt + client_nonce + server_nonce, hashlib.sha256).digest()
+        if not hmac.compare_digest(expected, client_proof):
+            time.sleep(0.3)
+            self.send_error("Неверный пароль для подключения")
+            return None
+
+        k_c2s = hmac.new(master, b"client-to-server", hashlib.sha256).digest()
+        k_s2c = hmac.new(master, b"server-to-client", hashlib.sha256).digest()
+        self.recv_cipher = AESGCM(k_c2s)
+        self.send_cipher = AESGCM(k_s2c)
+        self.recv_seq = 0
+        self.send_seq = 0
+        self.encrypted = True
+        log("шифрование включено: AES-256-GCM")
+        return self.read_protocol_frame()  # HELLO уже зашифрован
 
     def send_status(self, state, camera, w, h, rotation, error=None):
         streaming = state == "streaming"
@@ -448,8 +545,22 @@ class SimConnection:
     def handle(self):
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
-            fr = self.reader.read_frame()
-            if fr is None or fr[0] != MSG_HELLO:
+            password = (getattr(self.args, "password", "") or "").strip()
+            fr = self.reader.read_frame()  # первый кадр всегда plaintext: HELLO или AUTH_INIT
+            if fr is None:
+                return
+            if fr[0] == MSG_AUTH_INIT:
+                fr = self.handle_auth_init(fr[1], password)
+                if fr is None:
+                    return
+            elif fr[0] == MSG_HELLO:
+                if password:
+                    self.send_error("Требуется пароль для подключения")
+                    return
+            else:
+                log("ожидался HELLO или AUTH_INIT")
+                return
+            if fr[0] != MSG_HELLO:
                 log("ожидался HELLO")
                 return
             try:
@@ -470,7 +581,7 @@ class SimConnection:
             threading.Thread(target=self.periodic_loop, daemon=True).start()
 
             while not self.closed:
-                fr = self.reader.read_frame()
+                fr = self.read_protocol_frame()
                 if fr is None:
                     break
                 t, payload = fr
@@ -585,6 +696,7 @@ def main():
     ap.add_argument("--temp-recover-sec", type=int, default=0, help="через N секунд температура станет 30 °C")
     ap.add_argument("--thermal-recover-sec", type=int, default=0, help="через N секунд тепловой статус станет none")
     ap.add_argument("--audio-freq", type=int, default=440, help="частота тестового тона звука, Гц")
+    ap.add_argument("--password", default="", help="пароль доступа: телефон требует шифрование AES-256-GCM (как в Android-приложении)")
     ap.add_argument("--no-audio", action="store_true", help="не поддерживать звук (audioSupported=false)")
     ap.add_argument("--no-system-audio", action="store_true", help="источник mic_system деградирует до mic")
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

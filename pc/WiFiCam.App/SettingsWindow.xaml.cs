@@ -47,6 +47,7 @@ public partial class SettingsWindow : Window
         SourceInitialized += (_, _) => ThemeManager.ApplyTitleBar(this);
 
         LoadGeneralFromSettings();
+        LoadSecurityFromSettings();
         LoadOverlayFromSettings();
         LoadPowerFromSettings();
         LoadSoundFromSettings();
@@ -93,7 +94,11 @@ public partial class SettingsWindow : Window
         LocalePanel.Visibility = tab == "locale" ? Visibility.Visible : Visibility.Collapsed;
         ThemesPanelScroll.Visibility = tab == "themes" ? Visibility.Visible : Visibility.Collapsed;
 
-        if (tab == "overlay")
+        if (tab == "general")
+        {
+            UpdateSecurityUi();
+        }
+        else if (tab == "overlay")
         {
             _lastPreviewFrameId = -1;
             RenderPreview();
@@ -167,6 +172,86 @@ public partial class SettingsWindow : Window
     }
     private void TrayCheck_Click(object sender, RoutedEventArgs e) { _main.UpdateMinimizeToTray(TrayCheck.IsChecked == true); RefreshGeneral(); }
     private void AutoStartCheck_Click(object sender, RoutedEventArgs e) { _main.UpdateAutoStart(AutoStartCheck.IsChecked == true); RefreshGeneral(); }
+
+    // ============================================================ защита соединения (шифрование)
+
+    private void LoadSecurityFromSettings()
+    {
+        var s = S;
+        EncryptCheck.IsChecked = s.EncryptStream;
+        StreamPasswordBox.Password = s.StreamPassword ?? "";
+        StreamPasswordText.Text = s.StreamPassword ?? "";
+        ShowPasswordCheck.IsChecked = false;
+        UpdatePasswordVisibility();
+        UpdateSecurityHint(s.EncryptStream, (s.StreamPassword ?? "").Trim().Length);
+        UpdateSecurityUi();
+    }
+
+    private void UpdatePasswordVisibility()
+    {
+        bool show = ShowPasswordCheck.IsChecked == true;
+        StreamPasswordBox.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        StreamPasswordText.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private string VisiblePassword =>
+        ((ShowPasswordCheck.IsChecked == true ? StreamPasswordText.Text : StreamPasswordBox.Password) ?? "").Trim();
+
+    private void UpdateSecurityHint(bool encrypt, int pwdLen)
+    {
+        if (encrypt)
+            SecurityHintText.Text = "Поток видео, звука и команды шифруются (AES-256-GCM), подключение без пароля отклоняется телефоном. Изменения применяются при следующем подключении.";
+        else if (pwdLen > 0)
+            SecurityHintText.Text = "Шифрование выключено — поток передаётся открыто. Пароль сохранён для следующего включения.";
+        else
+            SecurityHintText.Text = "Шифрование выключено. Для общих Wi-Fi сетей задайте пароль (не короче 4 символов), включите защиту и укажите тот же пароль в приложении WiFiCam на телефоне.";
+    }
+
+    private void UpdateSecurityUi()
+    {
+        if (ConnectionSecurityText == null) return;
+        ConnectionSecurityText.Text = _main.ConnectionSecurityText;
+    }
+
+    /// <summary>Любое изменение пароля/флажка шифрования (Click/PasswordChanged/TextChanged).</summary>
+    private void Security_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        bool want = EncryptCheck.IsChecked == true;
+        string pwd = VisiblePassword;
+        bool tooShort = want && pwd.Length < 4;
+        if (tooShort)
+        {
+            bool prev = _loading;
+            _loading = true;
+            try { EncryptCheck.IsChecked = false; }
+            finally { _loading = prev; }
+            want = false;
+        }
+        UpdateSecurityHint(want, pwd.Length);
+        if (tooShort) SecurityHintText.Text = "Для включения шифрования задайте пароль не короче 4 символов.";
+        _main.UpdateSecuritySettings(want, pwd);
+        UpdateSecurityUi();
+    }
+
+    private void SecurityText_Changed(object sender, TextChangedEventArgs e) => Security_Changed(sender, e);
+
+    /// <summary>Переключатель «Показать»: синхронизирует PasswordBox и TextBox.</summary>
+    private void ShowPassword_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        bool show = ShowPasswordCheck.IsChecked == true;
+        bool prev = _loading;
+        _loading = true;
+        try
+        {
+            if (show) StreamPasswordText.Text = StreamPasswordBox.Password ?? "";
+            else StreamPasswordBox.Password = StreamPasswordText.Text ?? "";
+            UpdatePasswordVisibility();
+        }
+        finally { _loading = prev; }
+        Security_Changed(sender, e);
+    }
 
     // ============================================================ вкладка «Оверлеи»
 
@@ -711,6 +796,7 @@ public partial class SettingsWindow : Window
     private void StatusTimer_Tick(object? sender, EventArgs e)
     {
         if (_closed || !IsVisible) return;
+        if (GeneralPanel.Visibility == Visibility.Visible) UpdateSecurityUi();
         if (PowerPanel.Visibility == Visibility.Visible) UpdatePowerMonitorUi();
         if (SoundPanel.Visibility == Visibility.Visible) UpdateSoundUi();
     }

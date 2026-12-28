@@ -12,15 +12,21 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Surface
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.EditText
 import android.widget.TextView
 
 class MainActivity : Activity() {
 
     private lateinit var tvStatus: TextView
     private lateinit var tvDetails: TextView
+    private lateinit var etPassword: EditText
+    private lateinit var tvPasswordState: TextView
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var server: StreamServer? = null
+    private val prefs by lazy { getSharedPreferences("wificam_prefs", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -29,6 +35,11 @@ class MainActivity : Activity() {
 
         tvStatus = findViewById(R.id.tvStatus)
         tvDetails = findViewById(R.id.tvDetails)
+        etPassword = findViewById(R.id.etPassword)
+        tvPasswordState = findViewById(R.id.tvPasswordState)
+        etPassword.setText(prefs.getString(KEY_PASSWORD, "") ?: "")
+        findViewById<Button>(R.id.btnSavePassword).setOnClickListener { savePassword() }
+        updatePasswordState()
 
         val needCamera = checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
         val needAudio = checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
@@ -61,10 +72,38 @@ class MainActivity : Activity() {
     private fun startServer() {
         if (server != null) return
         val s = StreamServer(
-            applicationContext, mainHandler, ::renderState, ::displayRotationDegrees, ::requestProjection
+            applicationContext, mainHandler, ::renderState, ::displayRotationDegrees,
+            ::requestProjection, ::currentAccessPassword
         )
         server = s
         s.start()
+    }
+
+    /** Пароль доступа, заданный на телефоне (пусто — подключение без шифрования). */
+    private fun currentAccessPassword(): String = prefs.getString(KEY_PASSWORD, "")?.trim() ?: ""
+
+    private fun savePassword() {
+        val pwd = etPassword.text?.toString()?.trim() ?: ""
+        etPassword.setText(pwd)
+        etPassword.setSelection(pwd.length)
+        prefs.edit().putString(KEY_PASSWORD, pwd).apply()
+        updatePasswordState()
+        try {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.hideSoftInputFromWindow(etPassword.windowToken, 0)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun updatePasswordState() {
+        val pwd = currentAccessPassword()
+        if (pwd.isEmpty()) {
+            tvPasswordState.text = "Пароль не задан — подключение без шифрования"
+            tvPasswordState.setTextColor(0xFF8B95A7.toInt())
+        } else {
+            tvPasswordState.text = "Пароль задан — поток шифруется (AES-256-GCM). Введите тот же пароль в WiFiCam на ПК."
+            tvPasswordState.setTextColor(0xFF3FD18A.toInt())
+        }
     }
 
     /** Запрос разрешения Android на захват системного звука (источник «микрофон + системный звук»). */
@@ -149,5 +188,6 @@ class MainActivity : Activity() {
     companion object {
         private const val REQUEST_CAMERA = 100
         private const val REQUEST_PROJECTION = 101
+        private const val KEY_PASSWORD = "access_password"
     }
 }

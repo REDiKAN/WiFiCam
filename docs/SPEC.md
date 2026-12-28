@@ -281,3 +281,73 @@ Android (Kotlin, Camera2 + MediaCodec)                    Windows 11
 - **Проверка**: UI Automation кликает по всем 6 карточкам; для каждой темы сняты главное окно и окно настроек;
   проверены светлая тема на вкладках «Общие», «Оверлеи», «Звук» и др., сохранение `Theme=lavender` после
   перезапуска, возврат на `dark`, тёмный/светлый заголовок окна. Тёмная тема визуально совпадает с 1.4.0.
+
+## 11. Версия 1.6.0 — защита соединения: пароль и шифрование потока (реализовано)
+
+### 11.1. Модель угроз и параметры
+
+- Назначение: общие Wi-Fi сети (общежития, офисы, гостевые сети). Защита от пассивного прослушивания трафика
+  и от подключения постороннего ПК (без пароля) к камере/микрофону телефона.
+- Пароль: задаётся на телефоне (поле «Пароль для ПК», SharedPreferences `wificam_prefs/access_password`) и на ПК
+  (`AppSettings.EncryptStream`, `AppSettings.StreamPassword` в `settings.json`, пароль хранится в открытом виде);
+  оба значения обрезаются по краям, минимум 4 символа. Пустой пароль на телефоне = режим без шифрования
+  (совместимость со старыми версиями). Шифрование на ПК включается чекбоксом и действует при следующем подключении.
+- Примитивы: PBKDF2-HMAC-SHA256 (150 000 итераций, случайная соль 16 байт), HMAC-SHA256, AES-256-GCM (tag 16 байт,
+  nonce 12 байт), `SecureRandom`/`RandomNumberGenerator`. Сравнение proof — за постоянное время
+  (`MessageDigest.isEqual` / `CryptographicOperations.FixedTimeEquals`).
+- Ограничения: нет forward secrecy (при утечке пароля и записи рукопожатия возможен офлайн-подбор пароля);
+  заголовки кадров `[type][len]` и факт наличия трафика не шифруются; защита не заменяет VPN при активном MITM;
+  на Андроиде при ошибке proof — задержка 300 мс, на ПК при ошибках пароля/шифрования — пауза 4 с перед повтором.
+
+### 11.2. Протокол
+
+Новые типы сообщений (до HELLO, только при включённом шифровании; payload — JSON UTF-8):
+
+| type | направление | payload |
+|---|---|---|
+| 0x04 AUTH_INIT | ПК → телефон | `{"v":1,"kdf":"pbkdf2-sha256","iter":150000,"salt":"<b64 16Б>","nonce":"<b64 16Б>"}` |
+| 0x05 AUTH_CHALLENGE | телефон → ПК | `{"nonce":"<b64 16Б>","proof":"<b64 HMAC(master,\"server\"‖salt‖clientNonce‖serverNonce)>"}` |
+| 0x06 AUTH_FINISH | ПК → телефон | `{"proof":"<b64 HMAC(master,\"client\"‖salt‖clientNonce‖serverNonce)>"}` |
+
+- `master = PBKDF2-HMAC-SHA256(password, salt, iter, 32)`; iter проверяется телефоном в диапазоне 10000..1000000.
+- ПК проверяет `proof` телефона (иначе «Неверный пароль: телефон не подтвердил ключ шифрования») и отправляет свой;
+  телефон проверяет `client proof` (иначе 300 мс и `0x7F ERROR` «Неверный пароль для подключения»).
+- Ключи направлений: `K_c2s = HMAC-SHA256(master, "client-to-server")`, `K_s2c = HMAC-SHA256(master, "server-to-client")`.
+- После проверки включается шифрованный режим: `payload = ciphertext‖tag[16]` (AES-256-GCM), nonce = 4 нулевых
+  байта + 8-байтовый big-endian счётчик сообщений (с 0, отдельный для каждого направления), AAD = байт типа
+  сообщения. Заголовок `[type][len]` не шифруется, `len` — длина шифрованного payload (plaintext + 16).
+  Шифруются HELLO и все последующие сообщения (CONTROL, STATUS, VIDEO, CONFIG, AUDIO_CONFIG, AUDIO, ERROR).
+- Доступ: телефон с паролем на plaintext HELLO отвечает `0x7F ERROR` «Требуется пароль для подключения» и закрывает
+  соединение; телефон без пароля на AUTH_INIT отвечает ошибкой «На телефоне не задан пароль доступа…»; старый
+  телефон (без AUTH) закрывает соединение на AUTH_INIT — ПК показывает понятную ошибку с подсказкой про версию
+  1.6.0 и пароль; ПК с шифрованием к телефону без пароля получает ERROR от нового телефона. Без пароля протокол
+  полностью совпадает с 1.5.0.
+
+### 11.3. Реализация
+
+- ПК: `StreamCrypto.cs` (`AesGcmFrameCipher.Encrypt/Decrypt`, счётчик seq, nonce/AAD); `StreamClient.Connect(...,
+  bool encrypt = false, string? password = null)` — TCP-подключение, при шифровании `ReceiveTimeout=10 с`, рукопожатие
+  `PerformHandshake`, затем `SendFrame(MsgHello)` уже шифрованный; `SendFrame`/`ReadLoop` шифруют/расшифровывают
+  payload; ошибки расшифровки → «Ошибка расшифровки потока…»; `StreamClient.Encrypted`; счётчик видео считается по
+  длине на проводе. Главное окно: `StartConnect` передаёт настройки, лог `encrypt=...`, `Connect OK encrypted=...`;
+  `RefreshStatus` добавляет «· защищено (AES-256-GCM)»; при ошибке пароля/шифрования повтор не чаще ~5 с.
+- ПК UI: карточка «Безопасность соединения» в «Общие» (`EncryptCheck`, `StreamPasswordBox`/`StreamPasswordText`,
+  `ShowPasswordCheck`, `SecurityHintText`, `ConnectionSecurityText`); включение с паролем < 4 символов отклоняется;
+  `MainWindow.UpdateSecuritySettings(enabled, password)` сохраняет настройки; `MainWindow.ConnectionSecurityText`.
+- Android: `StreamCrypto.kt` (`StreamCrypto.randomBytes/pbkdf2/hmacSha256/utf8`, `AesGcmDirection`); `StreamServer`
+  с `passwordProvider` — в `Connection.run()` до 15 с таймаут на рукопожатие: чтение первого кадра, ветки
+  AUTH_INIT (handleAuthInit) / HELLO (отказ, если пароль задан); шифрованные `send()`/`readFrame()`; `MSG_ERROR=0x7F`.
+  `MainActivity`: поле пароля, кнопка «Сохранить», состояние под полем, провайдер пароля из SharedPreferences;
+  `activity_main.xml`: ScrollView + строка пароля; `windowSoftInputMode="stateAlwaysHidden|adjustPan"`.
+- Симулятор: `sim_phone.py --password <pwd>` — PBKDF2/HMAC/AES-GCM через `cryptography`, отклонение plaintext HELLO.
+
+### 11.4. Проверка
+
+- Сценарии с симулятором: (1) верный пароль — `Connect OK encrypted=True`, видео, переключение камеры командой
+  (зашифрованный CONTROL), звук через виртуальный микрофон (ffmpeg dshow: 440.3 Гц, RMS −21.1 dBFS); (2) неверный
+  пароль ПК — `Connect FAILED: Неверный пароль: телефон не подтвердил ключ шифрования`; (3) телефон без пароля —
+  `Connect FAILED: На телефоне не задан пароль доступа…`; (4) ПК без шифрования + телефон с паролем — `ClientError:
+  Требуется пароль для подключения`, соединение закрыто; (5) UI: «Показать» → ввод пароля в текстовое поле →
+  чекбокс → `settings.json` (`EncryptStream=true`, `StreamPassword=Secret123`), авто-подключение после перезапуска
+  зашифровано; (6) статусы «защищено (AES-256-GCM)» в главном окне и в настройках. Android собран (debug/release),
+  на реальном устройстве не проверялось.

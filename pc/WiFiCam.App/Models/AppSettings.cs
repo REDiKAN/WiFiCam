@@ -69,6 +69,14 @@ public sealed class AppSettings
     /// <summary>Тема интерфейса: dark | corp-blue | mono | sand | mint | lavender (см. ThemeManager).</summary>
     public string Theme { get; set; } = "dark";
 
+    // ------------------------------------------------------------ защита соединения
+
+    /// <summary>Требовать пароль и шифровать поток (AES-256-GCM, пароль должен совпадать с паролем на телефоне).</summary>
+    public bool EncryptStream { get; set; }
+
+    /// <summary>Пароль сессии для шифрования потока (не короче 4 символов, хранится в settings.json).</summary>
+    public string StreamPassword { get; set; } = "";
+
     public string? LastPhoneId { get; set; }
     public string? LastPhoneName { get; set; }
 
@@ -88,6 +96,7 @@ public sealed class AppSettings
         Language = "ru";
         if (Theme != "corp-blue" && Theme != "mono" && Theme != "sand" && Theme != "mint" && Theme != "lavender")
             Theme = "dark";
+        StreamPassword = (StreamPassword ?? "").Trim();
     }
 
     private static string NormalizeAction(string? action) =>
