@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bg3" cx="0.5" cy="0.62" r="0.75">
+      <stop offset="0" stop-color="#152a6b"/>
+      <stop offset="0.55" stop-color="#0A1130"/>
+      <stop offset="1" stop-color="#04060F"/>
+    </radialGradient>
+    <linearGradient id="neon3" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#36E7FF"/>
+      <stop offset="0.5" stop-color="#7F7BFF"/>
+      <stop offset="1" stop-color="#FF5CD6"/>
+    </linearGradient>
+    <linearGradient id="cyan3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#A6F8FF"/>
+      <stop offset="1" stop-color="#31B8FF"/>
+    </linearGradient>
+    <clipPath id="clip3"><rect width="512" height="512" rx="112"/></clipPath>
+    <filter id="glow3" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="9"/></filter>
+    <pattern id="grid3" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M 64 0 H 0 V 64" fill="none" stroke="#6AA8FF" stroke-opacity="0.09" stroke-width="2"/>
+    </pattern>
+  </defs>
+  <g clip-path="url(#clip3)">
+    <rect width="512" height="512" fill="url(#bg3)"/>
+    <rect width="512" height="512" fill="url(#grid3)"/>
+    <!-- neon Wi-Fi arcs -->
+    <g fill="none" stroke="url(#neon3)" stroke-linecap="round">
+      <g filter="url(#glow3)" opacity="0.8">
+        <path d="M 68.5 191.5 A 238 238 0 0 1 443.5 191.5" stroke-width="14"/>
+        <path d="M 115.7 228.4 A 178 178 0 0 1 396.3 228.4" stroke-width="14"/>
+        <path d="M 163 265.3 A 118 118 0 0 1 349 265.3" stroke-width="14"/>
+      </g>
+      <path d="M 68.5 191.5 A 238 238 0 0 1 443.5 191.5" stroke-width="14" opacity="0.75"/>
+      <path d="M 115.7 228.4 A 178 178 0 0 1 396.3 228.4" stroke-width="14" opacity="0.9"/>
+      <path d="M 163 265.3 A 118 118 0 0 1 349 265.3" stroke-width="14"/>
+    </g>
+    <!-- camera aperture (6 pinwheel blades around the core) -->
+    <circle cx="256" cy="338" r="128" fill="none" stroke="#7FE9FF" stroke-opacity="0.22" stroke-width="3"/>
+    <g fill="none" stroke="url(#cyan3)" stroke-linecap="round">
+      <g filter="url(#glow3)" opacity="0.75">
+        <circle cx="256" cy="338" r="46" stroke-width="16"/>
+        <path d="M 303 338 L 327.4 429.4 M 279.5 378.7 L 212.5 445.6 M 232.5 378.7 L 141.1 354.1 M 209 338 L 184.6 246.6 M 232.5 297.3 L 299.5 230.4 M 279.5 297.3 L 370.9 321.9" stroke-width="16"/>
+      </g>
+      <circle cx="256" cy="338" r="46" stroke-width="11"/>
+      <path d="M 303 338 L 327.4 429.4" stroke-width="11"/>
+      <path d="M 279.5 378.7 L 212.5 445.6" stroke-width="11"/>
+      <path d="M 232.5 378.7 L 141.1 354.1" stroke-width="11"/>
+      <path d="M 209 338 L 184.6 246.6" stroke-width="11"/>
+      <path d="M 232.5 297.3 L 299.5 230.4" stroke-width="11"/>
+      <path d="M 279.5 297.3 L 370.9 321.9" stroke-width="11"/>
+    </g>
+    <circle cx="256" cy="338" r="34" fill="#7FE9FF" opacity="0.14"/>
+    <circle cx="256" cy="338" r="17" fill="#DFFCFF"/>
+    <!-- magenta accent arc -->
+    <g fill="none" stroke-linecap="round">
+      <path d="M 423.4 367.5 A 170 170 0 0 1 353.5 477.2" stroke="#FF5CD6" stroke-width="12" opacity="0.7" filter="url(#glow3)"/>
+      <path d="M 423.4 367.5 A 170 170 0 0 1 353.5 477.2" stroke="#FF9BE7" stroke-width="6"/>
+    </g>
+  </g>
+</svg>

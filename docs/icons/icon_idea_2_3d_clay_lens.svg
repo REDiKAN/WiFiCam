@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8FD9FF"/>
+      <stop offset="0.55" stop-color="#A9E9F7"/>
+      <stop offset="1" stop-color="#C9F8E7"/>
+    </linearGradient>
+    <linearGradient id="body2" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.6" stop-color="#EDF6FF"/>
+      <stop offset="1" stop-color="#CFE4FF"/>
+    </linearGradient>
+    <linearGradient id="ring2" x1="0.2" y1="0.1" x2="0.8" y2="0.95">
+      <stop offset="0" stop-color="#8FD0FF"/>
+      <stop offset="0.55" stop-color="#3D82FF"/>
+      <stop offset="1" stop-color="#1E48C8"/>
+    </linearGradient>
+    <linearGradient id="glass2" x1="0.2" y1="0.1" x2="0.8" y2="0.95">
+      <stop offset="0" stop-color="#24398A"/>
+      <stop offset="0.6" stop-color="#121E55"/>
+      <stop offset="1" stop-color="#070C2A"/>
+    </linearGradient>
+    <clipPath id="clip2"><rect width="512" height="512" rx="112"/></clipPath>
+    <filter id="blur2" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="12"/></filter>
+  </defs>
+  <g clip-path="url(#clip2)">
+    <rect width="512" height="512" fill="url(#bg2)"/>
+    <!-- soft clay blobs -->
+    <circle cx="84" cy="104" r="110" fill="#FFFFFF" opacity="0.28"/>
+    <circle cx="452" cy="420" r="130" fill="#7FE0D0" opacity="0.35"/>
+    <circle cx="430" cy="86" r="60" fill="#FFFFFF" opacity="0.25"/>
+    <!-- chubby Wi-Fi arcs -->
+    <g fill="none" stroke="#4C8DFF" stroke-linecap="round">
+      <path d="M 228 84 A 44 44 0 0 1 284 84" stroke-width="16" opacity="0.55"/>
+      <path d="M 206 70 A 74 74 0 0 1 306 70" stroke-width="16" opacity="0.75"/>
+      <path d="M 184 56 A 104 104 0 0 1 328 56" stroke-width="16" opacity="0.95"/>
+    </g>
+    <!-- shadow under camera -->
+    <ellipse cx="256" cy="432" rx="158" ry="24" fill="#1D4E8F" opacity="0.28" filter="url(#blur2)"/>
+    <!-- side button + top hump -->
+    <rect x="424" y="222" width="20" height="64" rx="10" fill="#DCEBFF"/>
+    <rect x="196" y="118" width="120" height="58" rx="28" fill="#E7F3FF"/>
+    <!-- camera body -->
+    <rect x="78" y="146" width="356" height="256" rx="74" fill="url(#body2)"/>
+    <rect x="78" y="146" width="356" height="256" rx="74" fill="none" stroke="#FFFFFF" stroke-opacity="0.85" stroke-width="4"/>
+    <path d="M 152 152 H 360" stroke="#FFFFFF" stroke-opacity="0.9" stroke-width="8" stroke-linecap="round"/>
+    <!-- record LED -->
+    <circle cx="376" cy="192" r="14" fill="#FF8A75"/>
+    <circle cx="372" cy="188" r="4" fill="#FFFFFF" opacity="0.8"/>
+    <!-- lens -->
+    <circle cx="256" cy="282" r="100" fill="#D4E8FF" opacity="0.9"/>
+    <circle cx="256" cy="282" r="92" fill="url(#ring2)"/>
+    <circle cx="256" cy="282" r="70" fill="#EAF6FF"/>
+    <circle cx="256" cy="282" r="54" fill="url(#glass2)"/>
+    <ellipse cx="236" cy="258" rx="20" ry="11" transform="rotate(-32 236 258)" fill="#FFFFFF" opacity="0.8"/>
+    <circle cx="282" cy="304" r="8" fill="#7FE7FF" opacity="0.9"/>
+    <path d="M 188 226 A 96 96 0 0 1 254 186" fill="none" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="9" stroke-linecap="round"/>
+  </g>
+</svg>
