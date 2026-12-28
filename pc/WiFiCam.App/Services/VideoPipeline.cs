@@ -5,7 +5,7 @@ namespace WiFiCam.Services;
 /// <summary>
 /// Конвейер видео: декодирование H.264/H.265 (HEVC) → NV12 (поворот 0/90/180/270°, зеркало, портретная
 /// вставка в 16:9) → разделяемая память для виртуальной камеры + превью для окна.
-/// Шторка (Shutter) подменяет кадр чёрным, не прерывая поток.
+/// Шторка (Shutter) подменяет кадр экраном шторки (чёрный кадр, надпись, таймер, фон), не прерывая поток.
 /// </summary>
 public sealed unsafe class VideoPipeline : IDisposable
 {
@@ -13,7 +13,10 @@ public sealed unsafe class VideoPipeline : IDisposable
     private volatile string _codec = "h264"; // фактический кодек текущего потока ("h264" | "hevc")
     private readonly SharedFrameWriter _writer;
     private readonly OverlayRenderer _overlayRenderer = new();
+    private readonly ShutterRenderer _shutterRenderer = new();
     private volatile OverlaySettings _overlay = new(); // настройки оверлеев (копия, обновляется из UI)
+    private volatile ShutterSettings _shutterCfg = new(); // содержимое экрана шторки (копия)
+    private volatile MicrophoneMeter? _micMeter; // сигналограмма голоса на экране шторки
 
     /// <summary>Режим паузы (экономия батареи): входящие видеокадры отбрасываются, превью и камера остаются чёрными.</summary>
     public volatile bool DropVideo;
@@ -29,6 +32,7 @@ public sealed unsafe class VideoPipeline : IDisposable
 
     private volatile bool _mirror = true;
     private volatile bool _shutter;
+    private long _shutterStartMs; // Environment.TickCount64 момента включения шторки (для таймера)
     private volatile int _phoneRotation;
     private volatile int _userRotation;
 
@@ -52,12 +56,49 @@ public sealed unsafe class VideoPipeline : IDisposable
         set => _mirror = value;
     }
 
-    /// <summary>Приватная шторка: чёрный кадр в виртуальную камеру и превью (поток не прерывается).</summary>
+    /// <summary>Приватная шторка: экран шторки (чёрный кадр или надпись/таймер/фон) в виртуальную камеру и превью.</summary>
     public bool Shutter
     {
         get => _shutter;
-        set => _shutter = value;
+        set
+        {
+            if (_shutter == value) return;
+            if (value)
+            {
+                // Таймер шторки отсчитывает время с каждого включения.
+                Volatile.Write(ref _shutterStartMs, Environment.TickCount64);
+                _shutter = true;
+                _shutterRenderer.Invalidate();
+            }
+            else
+            {
+                _shutter = false;
+            }
+        }
     }
+
+    /// <summary>Сколько времени прошло с момента включения шторки (00:00:00, когда шторка выключена).</summary>
+    public TimeSpan ShutterElapsed
+    {
+        get
+        {
+            if (!_shutter) return TimeSpan.Zero;
+            long ms = Environment.TickCount64 - Volatile.Read(ref _shutterStartMs);
+            return ms > 0 ? TimeSpan.FromMilliseconds(ms) : TimeSpan.Zero;
+        }
+    }
+
+    /// <summary>Обновляет содержимое экрана шторки (копия; применяется со следующего кадра).</summary>
+    public void SetShutterSettings(ShutterSettings settings)
+    {
+        var copy = settings.Clone();
+        if (_shutterCfg.SameAs(copy)) return;
+        _shutterCfg = copy;
+        _shutterRenderer.Invalidate();
+    }
+
+    /// <summary>Источник данных сигналограммы голоса для экрана шторки (микрофон ПК).</summary>
+    public void SetMicrophoneMeter(MicrophoneMeter? meter) => _micMeter = meter;
 
     /// <summary>Собственная ориентация кадра от телефона: 0 или 180 градусов (из STATUS).</summary>
     public int PhoneRotation
@@ -188,9 +229,8 @@ public sealed unsafe class VideoPipeline : IDisposable
 
             if (_shutter)
             {
-                // Шторка: чёрный NV12 (ограниченный диапазон: Y=16, UV=128) вместо изображения.
-                Array.Fill(_nv12, (byte)16, 0, w * h);
-                Array.Fill(_nv12, (byte)128, w * h, w * h / 2);
+                // Шторка: чёрный кадр, надпись, таймер, фоновая картинка и/или сигналограмма вместо камеры.
+                _shutterRenderer.RenderNv12(_nv12, w, h, _shutterCfg, ShutterElapsed, _micMeter);
             }
             else
             {
@@ -275,6 +315,7 @@ public sealed unsafe class VideoPipeline : IDisposable
             _fpsCounter = 0;
             _fpsWindowStart = Environment.TickCount64;
             Interlocked.Increment(ref _frameId);
+            _shutterRenderer.Invalidate();
         }
     }
 
@@ -291,6 +332,7 @@ public sealed unsafe class VideoPipeline : IDisposable
         _disposed = true;
         _writer.Dispose();
         try { _overlayRenderer.Dispose(); } catch { }
+        try { _shutterRenderer.Dispose(); } catch { }
         try { _decoder?.Dispose(); } catch { }
         _decoder = null;
     }

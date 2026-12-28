@@ -78,6 +78,9 @@ public partial class MainWindow : Window
 
         _pipeline.Mirror = _settings.MirrorFor(_selectedCamera);
         _pipeline.SetOverlaySettings(_settings.Overlay);
+        _pipeline.SetShutterSettings(_settings.Shutter);
+        _pipeline.SetMicrophoneMeter(_micMeter);
+        UpdateMicrophoneMeter();
         _audio.SetMuted(!_settings.AudioEnabled || _settings.MicMuted);
         InitRotationUi();
 
@@ -786,6 +789,7 @@ public partial class MainWindow : Window
         try { _recorder.Dispose(); } catch { }
         UninitShutter();
         try { _pipeline.Dispose(); } catch { }
+        try { _micMeter.Dispose(); } catch { }
         try { _audio.Dispose(); } catch { }
         UninitTray();
     }

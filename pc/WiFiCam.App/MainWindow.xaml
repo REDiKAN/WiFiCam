@@ -308,7 +308,7 @@
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
                                     <ToggleButton x:Name="BtnShutter" Grid.Column="0" Content="Шторка"
-                                                  ToolTip="Приватная шторка: чёрный кадр в виртуальную камеру (Ctrl+Alt+S)"
+                                                  ToolTip="Приватная шторка: экран-заглушка в виртуальную камеру. Надпись, таймер и фон — в «Настройки… → Шторка»."
                                                   Style="{StaticResource PillToggle}" Click="BtnShutter_Click"/>
                                     <Button x:Name="BtnSnapshot" Grid.Column="2" Content="Снимок в буфер"
                                             ToolTip="Скопировать текущий кадр в буфер обмена"

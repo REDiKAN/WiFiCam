@@ -12,7 +12,7 @@ using WiFiCam.Services;
 
 namespace WiFiCam;
 
-/// <summary>Окно настроек с вкладками: Общие, Оверлеи, Экономия батареи, Звук, Обновления, Локализация.</summary>
+/// <summary>Окно настроек с вкладками: Общие, Оверлеи, Шторка, Экономия батареи, Звук, Обновления, Локализация, Темы.</summary>
 public partial class SettingsWindow : Window
 {
     private const int PreviewW = 384;
@@ -25,9 +25,11 @@ public partial class SettingsWindow : Window
     private readonly WriteableBitmap _previewBitmap;
     private readonly DispatcherTimer _previewTimer;
     private readonly DispatcherTimer _statusTimer;
+    private readonly ShutterRenderer _shutterPreview = new();
     private bool _loading = true;
     private string _framePath = "";
     private string _wmImagePath = "";
+    private string _shutterBgPath = "";
     private long _lastPreviewFrameId = -1;
     private bool _noSignalShown;
     private bool _closed;
@@ -41,6 +43,7 @@ public partial class SettingsWindow : Window
 
         _previewBitmap = new WriteableBitmap(PreviewW, PreviewH, 96, 96, PixelFormats.Bgra32, null);
         PreviewImage.Source = _previewBitmap;
+        ShutterPreviewImage.Source = _previewBitmap;
 
         Loc.ApplyToWindow(this);
         _main.UpdateStateChanged += OnUpdateStateChanged;
@@ -51,6 +54,7 @@ public partial class SettingsWindow : Window
         LoadGeneralFromSettings();
         LoadSecurityFromSettings();
         LoadOverlayFromSettings();
+        LoadShutterFromSettings();
         LoadPowerFromSettings();
         LoadSoundFromSettings();
         LoadUpdatesFromSettings();
@@ -74,6 +78,7 @@ public partial class SettingsWindow : Window
             _main.UpdateStateChanged -= OnUpdateStateChanged;
             ThemeManager.ThemeChanged -= OnThemeChanged;
             Loc.LanguageChanged -= OnLanguageChanged;
+            try { _shutterPreview.Dispose(); } catch { }
         };
     }
 
@@ -83,6 +88,7 @@ public partial class SettingsWindow : Window
     {
         TabGeneral.IsChecked = tab == "general";
         TabOverlay.IsChecked = tab == "overlay";
+        TabShutter.IsChecked = tab == "shutter";
         TabPower.IsChecked = tab == "power";
         TabSound.IsChecked = tab == "sound";
         TabUpdates.IsChecked = tab == "updates";
@@ -91,6 +97,7 @@ public partial class SettingsWindow : Window
 
         GeneralPanel.Visibility = tab == "general" ? Visibility.Visible : Visibility.Collapsed;
         OverlayPanel.Visibility = tab == "overlay" ? Visibility.Visible : Visibility.Collapsed;
+        ShutterPanel.Visibility = tab == "shutter" ? Visibility.Visible : Visibility.Collapsed;
         PowerPanel.Visibility = tab == "power" ? Visibility.Visible : Visibility.Collapsed;
         SoundPanel.Visibility = tab == "sound" ? Visibility.Visible : Visibility.Collapsed;
         UpdatesPanel.Visibility = tab == "updates" ? Visibility.Visible : Visibility.Collapsed;
@@ -105,6 +112,10 @@ public partial class SettingsWindow : Window
         {
             _lastPreviewFrameId = -1;
             RenderPreview();
+        }
+        else if (tab == "shutter")
+        {
+            RenderShutterPreview();
         }
         else if (tab == "power")
         {
@@ -126,6 +137,7 @@ public partial class SettingsWindow : Window
 
     private void TabGeneral_Click(object sender, RoutedEventArgs e) => SelectTab("general");
     private void TabOverlay_Click(object sender, RoutedEventArgs e) => SelectTab("overlay");
+    private void TabShutter_Click(object sender, RoutedEventArgs e) => SelectTab("shutter");
     private void TabPower_Click(object sender, RoutedEventArgs e) => SelectTab("power");
     private void TabSound_Click(object sender, RoutedEventArgs e) => SelectTab("sound");
     private void TabUpdates_Click(object sender, RoutedEventArgs e) => SelectTab("updates");
@@ -391,6 +403,179 @@ public partial class SettingsWindow : Window
         WmImageCheck.IsChecked = true;
         _loading = prev;
         ApplyOverlay();
+    }
+
+    // ============================================================ вкладка «Шторка»
+
+    private void LoadShutterFromSettings()
+    {
+        var sh = S.Shutter;
+        _shutterBgPath = sh.BackgroundPath ?? "";
+        ShutterTextBox.Text = sh.Text ?? "";
+        ShutterTimerCheck.IsChecked = sh.ShowTimer;
+        ShutterBgModeCombo.SelectedIndex = sh.BackgroundMode == "fit" ? 1 : 0;
+        ShutterSigCheck.IsChecked = sh.ShowSignalgram;
+        SetSlider(SigXSlider, sh.SignalgramX);
+        SetSlider(SigYSlider, sh.SignalgramY);
+        SetSlider(SigSizeSlider, sh.SignalgramSize);
+        SetSlider(SigRotSlider, sh.SignalgramRotation);
+        SigPresetBars.IsChecked = sh.SignalgramPreset == "bars";
+        SigPresetWave.IsChecked = sh.SignalgramPreset == "wave";
+        SigPresetPulse.IsChecked = sh.SignalgramPreset == "pulse";
+        RefreshMicList(sh.MicDeviceName);
+        UpdateShutterFileText();
+        UpdateShutterValueLabels();
+    }
+
+    private void UpdateShutterValueLabels()
+    {
+        SigXVal.Text = $"{SigXSlider.Value:0}%";
+        SigYVal.Text = $"{SigYSlider.Value:0}%";
+        SigSizeVal.Text = $"{SigSizeSlider.Value:0}%";
+        SigRotVal.Text = $"{SigRotSlider.Value:0}°";
+    }
+
+    /// <summary>Заполняет список микрофонов ПК (waveIn) и выбирает сохранённый или первый доступный.</summary>
+    private void RefreshMicList(string? wantName)
+    {
+        var devices = MicrophoneMeter.GetDevices();
+        bool prev = _loading;
+        _loading = true;
+        try
+        {
+            ShutterMicCombo.Items.Clear();
+            string wanted = (wantName ?? "").Trim();
+            ComboBoxItem? selected = null;
+            foreach (var d in devices)
+            {
+                var item = new ComboBoxItem { Content = d.Name, Tag = d.Name };
+                ShutterMicCombo.Items.Add(item);
+                if (selected == null && wanted.Length > 0 &&
+                    string.Equals(d.Name, wanted, StringComparison.OrdinalIgnoreCase))
+                    selected = item;
+            }
+            if (devices.Count == 0)
+            {
+                ShutterMicCombo.Items.Add(new ComboBoxItem { Content = Loc.T("Микрофоны не найдены"), Tag = "", IsEnabled = false });
+                ShutterMicCombo.SelectedIndex = 0;
+            }
+            else
+            {
+                ShutterMicCombo.SelectedItem = selected ?? ShutterMicCombo.Items[0];
+            }
+        }
+        finally
+        {
+            _loading = prev;
+        }
+    }
+
+    private string SelectedMicName =>
+        (ShutterMicCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+
+    private void SigPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        bool prev = _loading;
+        _loading = true;
+        try
+        {
+            SigPresetBars.IsChecked = ReferenceEquals(sender, SigPresetBars);
+            SigPresetWave.IsChecked = ReferenceEquals(sender, SigPresetWave);
+            SigPresetPulse.IsChecked = ReferenceEquals(sender, SigPresetPulse);
+        }
+        finally
+        {
+            _loading = prev;
+        }
+        ApplyShutter();
+    }
+
+    private void BtnRefreshMics_Click(object sender, RoutedEventArgs e)
+    {
+        string current = SelectedMicName;
+        if (current.Length == 0) current = S.Shutter.MicDeviceName ?? "";
+        RefreshMicList(current);
+        ApplyShutter();
+    }
+
+    private void UpdateShutterFileText()
+    {
+        ShutterBgFileText.Text = _shutterBgPath.Length > 0 ? Path.GetFileName(_shutterBgPath) : Loc.T("файл не выбран");
+        ShutterBgFileText.ToolTip = _shutterBgPath.Length > 0 ? _shutterBgPath : null;
+        ShutterBgClearBtn.IsEnabled = _shutterBgPath.Length > 0;
+    }
+
+    /// <summary>Обработчик изменений на вкладке «Шторка» (Click/TextChanged/SelectionChanged).</summary>
+    private void Shutter_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        UpdateShutterValueLabels();
+        ApplyShutter();
+    }
+
+    private ShutterSettings BuildShutterFromControls()
+    {
+        var sh = new ShutterSettings
+        {
+            Text = ShutterTextBox.Text ?? "",
+            ShowTimer = ShutterTimerCheck.IsChecked == true,
+            BackgroundPath = _shutterBgPath,
+            BackgroundMode = ShutterBgModeCombo.SelectedIndex == 1 ? "fit" : "fill",
+            ShowSignalgram = ShutterSigCheck.IsChecked == true,
+            MicDeviceName = SelectedMicName,
+            SignalgramPreset = SigPresetWave.IsChecked == true ? "wave" : SigPresetPulse.IsChecked == true ? "pulse" : "bars",
+            SignalgramX = SigXSlider.Value,
+            SignalgramY = SigYSlider.Value,
+            SignalgramSize = SigSizeSlider.Value,
+            SignalgramRotation = SigRotSlider.Value
+        };
+        sh.Normalize();
+        return sh;
+    }
+
+    private void ApplyShutter()
+    {
+        if (_loading) return;
+        _main.ApplyShutterSettings(BuildShutterFromControls());
+    }
+
+    private void BtnPickShutterBg_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = Loc.T("Выберите картинку для фона шторки"),
+            Filter = Loc.T("Изображения (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif|Все файлы (*.*)|*.*")
+        };
+        if (dlg.ShowDialog(this) != true) return;
+        _shutterBgPath = dlg.FileName;
+        UpdateShutterFileText();
+        ApplyShutter();
+    }
+
+    private void BtnClearShutterBg_Click(object sender, RoutedEventArgs e)
+    {
+        _shutterBgPath = "";
+        UpdateShutterFileText();
+        ApplyShutter();
+    }
+
+    /// <summary>Предпросмотр экрана шторки в том же формате 384×216, что и предпросмотр оверлеев.</summary>
+    private void RenderShutterPreview()
+    {
+        var cfg = BuildShutterFromControls();
+        TimeSpan elapsed = _main.IsShutterOn ? _main.ShutterElapsed : TimeSpan.Zero;
+        _previewBitmap.Lock();
+        try
+        {
+            _shutterPreview.RenderBgra(_previewBitmap.BackBuffer, _previewBitmap.BackBufferStride,
+                PreviewW, PreviewH, cfg, elapsed, _main.MicrophoneMeter);
+            _previewBitmap.AddDirtyRect(new Int32Rect(0, 0, PreviewW, PreviewH));
+        }
+        finally
+        {
+            _previewBitmap.Unlock();
+        }
     }
 
     // ============================================================ вкладка «Экономия батареи»
@@ -659,6 +844,9 @@ public partial class SettingsWindow : Window
             UpdateSoundUi();
             RefreshUpdatesUi();
             UpdateOverlayValueLabels();
+            UpdateShutterFileText();
+            RefreshMicList(SelectedMicName.Length > 0 ? SelectedMicName : S.Shutter.MicDeviceName);
+            if (ShutterPanel.Visibility == Visibility.Visible) RenderShutterPreview();
             if (ThemesPanelScroll.Visibility == Visibility.Visible) BuildThemeCards();
         }));
     }
@@ -822,11 +1010,17 @@ public partial class SettingsWindow : Window
 
     private void PreviewTimer_Tick(object? sender, EventArgs e)
     {
-        if (OverlayPanel.Visibility != Visibility.Visible) return;
-        long fid = _main.Pipeline.FrameId;
-        if (fid == _lastPreviewFrameId) return;
-        _lastPreviewFrameId = fid;
-        RenderPreview();
+        if (OverlayPanel.Visibility == Visibility.Visible)
+        {
+            long fid = _main.Pipeline.FrameId;
+            if (fid == _lastPreviewFrameId) return;
+            _lastPreviewFrameId = fid;
+            RenderPreview();
+        }
+        else if (ShutterPanel.Visibility == Visibility.Visible)
+        {
+            RenderShutterPreview();
+        }
     }
 
     private void StatusTimer_Tick(object? sender, EventArgs e)

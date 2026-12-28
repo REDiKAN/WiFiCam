@@ -330,22 +330,24 @@
         </Grid.RowDefinitions>
 
         <!-- Вкладки -->
-        <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+        <WrapPanel Orientation="Horizontal" Margin="0,0,0,6">
             <ToggleButton x:Name="TabGeneral" Content="Общие" Style="{StaticResource TabToggle}"
-                          Click="TabGeneral_Click"/>
+                          Padding="16,8" Margin="0,0,8,6" Click="TabGeneral_Click"/>
             <ToggleButton x:Name="TabOverlay" Content="Оверлеи" Style="{StaticResource TabToggle}"
-                          Margin="8,0,0,0" Click="TabOverlay_Click"/>
+                          Padding="16,8" Margin="0,0,8,6" Click="TabOverlay_Click"/>
+            <ToggleButton x:Name="TabShutter" Content="Шторка" Style="{StaticResource TabToggle}"
+                          Padding="16,8" Margin="0,0,8,6" Click="TabShutter_Click"/>
             <ToggleButton x:Name="TabPower" Content="Экономия батареи" Style="{StaticResource TabToggle}"
-                          Margin="8,0,0,0" Click="TabPower_Click"/>
+                          Padding="16,8" Margin="0,0,8,6" Click="TabPower_Click"/>
             <ToggleButton x:Name="TabSound" Content="Звук" Style="{StaticResource TabToggle}"
-                          Margin="8,0,0,0" Click="TabSound_Click"/>
+                          Padding="16,8" Margin="0,0,8,6" Click="TabSound_Click"/>
             <ToggleButton x:Name="TabUpdates" Content="Обновления" Style="{StaticResource TabToggle}"
-                          Margin="8,0,0,0" Click="TabUpdates_Click"/>
+                          Padding="16,8" Margin="0,0,8,6" Click="TabUpdates_Click"/>
             <ToggleButton x:Name="TabLocale" Content="Локализация" Style="{StaticResource TabToggle}"
-                          Margin="8,0,0,0" Click="TabLocale_Click"/>
+                          Padding="16,8" Margin="0,0,8,6" Click="TabLocale_Click"/>
             <ToggleButton x:Name="TabThemes" Content="Темы" Style="{StaticResource TabToggle}"
-                          Margin="8,0,0,0" Click="TabThemes_Click"/>
-        </StackPanel>
+                          Padding="16,8" Margin="0,0,8,6" Click="TabThemes_Click"/>
+        </WrapPanel>
 
         <Grid Grid.Row="1">
             <!-- ============================ Вкладка «Общие» ============================ -->
@@ -701,6 +703,173 @@
                     <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
                                Margin="2,8,0,0" LineHeight="16"
                                Text="Координаты X/Y — положение элемента в процентах от ширины/высоты кадра (0% — левый/верхний край)."/>
+                </StackPanel>
+            </Grid>
+
+            <!-- ============================ Вкладка «Шторка» ============================ -->
+            <Grid x:Name="ShutterPanel" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="392"/>
+                </Grid.ColumnDefinitions>
+
+                <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto" Padding="0,0,10,0">
+                    <StackPanel Margin="0,0,4,0">
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="НАДПИСЬ НА ЭКРАНЕ ШТОРКИ" Style="{StaticResource SectionTitle}"/>
+                                <TextBox x:Name="ShutterTextBox" Style="{StaticResource DarkBox}"
+                                         AcceptsReturn="True" TextWrapping="Wrap" MinHeight="84" MaxHeight="140"
+                                         VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Top"
+                                         TextChanged="Shutter_Changed"/>
+                                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
+                                           Margin="0,8,0,0" LineHeight="16"
+                                           Text="Текст показывается в превью, виртуальной камере, снимке и записи, пока шторка включена. Можно несколько строк. Если оставить поле пустым и не включать таймер и фон, шторка будет чёрным кадром, как раньше."/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="ТАЙМЕР" Style="{StaticResource SectionTitle}"/>
+                                <CheckBox x:Name="ShutterTimerCheck" Content="Показывать таймер — сколько времени прошло с открытия шторки"
+                                          Style="{StaticResource DarkCheck}" Margin="0,2,0,0" Click="Shutter_Changed"/>
+                                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
+                                           Margin="0,8,0,0" LineHeight="16"
+                                           Text="Таймер запускается заново при каждом включении шторки и отображается в формате ЧЧ:ММ:СС."/>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="ФОН ЭКРАНА ШТОРКИ" Style="{StaticResource SectionTitle}"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="ShutterBgFileText" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12"
+                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,10,0"/>
+                                    <Button x:Name="ShutterBgPickBtn" Grid.Column="1" Content="Выбрать картинку…"
+                                            Style="{StaticResource PillButton}" Click="BtnPickShutterBg_Click"/>
+                                </Grid>
+                                <Button x:Name="ShutterBgClearBtn" Content="Убрать фон" Style="{StaticResource PillButton}"
+                                        HorizontalAlignment="Left" Margin="0,8,0,0" Click="BtnClearShutterBg_Click"/>
+                                <TextBlock Text="Как разместить картинку" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,12,0,6"/>
+                                <ComboBox x:Name="ShutterBgModeCombo" Style="{StaticResource DarkCombo}" SelectionChanged="Shutter_Changed">
+                                    <ComboBoxItem Content="Заполнить кадр (обрезать края)"/>
+                                    <ComboBoxItem Content="Вписать целиком (чёрные поля)"/>
+                                </ComboBox>
+                                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
+                                           Margin="0,8,0,0" LineHeight="16"
+                                           Text="Поддерживаются PNG, JPG, BMP, GIF. Прозрачные участки PNG будут чёрными. Картинка масштабируется на весь кадр с сохранением пропорций."/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Сигналограмма голоса -->
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="СИГНАЛОГРАММА ГОЛОСА" Style="{StaticResource SectionTitle}"/>
+                                <CheckBox x:Name="ShutterSigCheck" Content="Показывать сигналограмму голоса (визуализацию звука с микрофона)"
+                                          Style="{StaticResource DarkCheck}" Margin="0,2,0,0" Click="Shutter_Changed"/>
+                                <TextBlock Text="Микрофон" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,12,0,6"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="ShutterMicCombo" Style="{StaticResource DarkCombo}" SelectionChanged="Shutter_Changed"/>
+                                    <Button x:Name="ShutterMicRefreshBtn" Grid.Column="1" Content="Обновить" Style="{StaticResource PillButton}"
+                                            Margin="8,0,0,0" Click="BtnRefreshMics_Click"/>
+                                </Grid>
+                                <TextBlock x:Name="ShutterMicHint" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
+                                           Margin="0,8,0,0" LineHeight="16"
+                                           Text="Сигнал берётся с выбранного микрофона ПК; визуализация отображается на экране шторки и в предпросмотре."/>
+                                <TextBlock Text="Вид сигналограммы" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,12,0,6"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ToggleButton x:Name="SigPresetBars" Grid.Column="0" Content="Спектр" IsChecked="True"
+                                                  Style="{StaticResource PillToggle}" Click="SigPreset_Click"/>
+                                    <ToggleButton x:Name="SigPresetWave" Grid.Column="2" Content="Волна"
+                                                  Style="{StaticResource PillToggle}" Click="SigPreset_Click"/>
+                                    <ToggleButton x:Name="SigPresetPulse" Grid.Column="4" Content="Пульс"
+                                                  Style="{StaticResource PillToggle}" Click="SigPreset_Click"/>
+                                </Grid>
+                                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
+                                           Margin="0,8,0,0" LineHeight="16"
+                                           Text="Спектр — столбики по частотам; Волна — осциллограмма; Пульс — радиальные столбики по кругу."/>
+                                <TextBlock Text="Положение и поворот" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,12,0,4"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="64"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="X" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+                                    <Slider x:Name="SigXSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Minimum="0" Maximum="100"
+                                            Value="50" ValueChanged="Shutter_Changed"/>
+                                    <TextBlock x:Name="SigXVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="50%"/>
+                                </Grid>
+                                <Grid Margin="0,4,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="64"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Y" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+                                    <Slider x:Name="SigYSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Minimum="0" Maximum="100"
+                                            Value="80" ValueChanged="Shutter_Changed"/>
+                                    <TextBlock x:Name="SigYVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="80%"/>
+                                </Grid>
+                                <Grid Margin="0,4,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="64"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Размер" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+                                    <Slider x:Name="SigSizeSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Minimum="5" Maximum="100"
+                                            Value="40" ValueChanged="Shutter_Changed"/>
+                                    <TextBlock x:Name="SigSizeVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="40%"/>
+                                </Grid>
+                                <Grid Margin="0,4,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="64"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Поворот" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+                                    <Slider x:Name="SigRotSlider" Grid.Column="1" Style="{StaticResource PosSlider}" Minimum="0" Maximum="360"
+                                            TickFrequency="5" SmallChange="5" LargeChange="15" Value="0" ValueChanged="Shutter_Changed"/>
+                                    <TextBlock x:Name="SigRotVal" Grid.Column="2" Style="{StaticResource PosValue}" Text="0°"/>
+                                </Grid>
+                                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
+                                           Margin="0,8,0,0" LineHeight="16"
+                                           Text="Положение — центр сигналограммы в процентах кадра; размер — ширина в процентах ширины кадра; поворот — по часовой стрелке."/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- Живой предпросмотр экрана шторки -->
+                <StackPanel Grid.Column="1" Margin="8,0,0,0">
+                    <Border Background="{DynamicResource PreviewBgBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
+                            CornerRadius="10" ClipToBounds="True" Height="219">
+                        <Image x:Name="ShutterPreviewImage" Stretch="Uniform"/>
+                    </Border>
+                    <TextBlock Text="Предпросмотр — как в виртуальной камере (Discord)" Foreground="{DynamicResource MutedBrush}"
+                               FontSize="12" Margin="2,8,0,0"/>
+                    <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
+                               Margin="2,8,0,0" LineHeight="16"
+                               Text="Экран шторки заменяет кадр с камеры, пока шторка включена. Оверлеи, зеркало и поворот на него не действуют. Изменения применяются сразу."/>
+                    <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11.5"
+                               Margin="2,8,0,0" LineHeight="16"
+                               Text="Пока шторка выключена, предпросмотр показывает, как будет выглядеть экран при включении; таймер в нём — 00:00:00."/>
                 </StackPanel>
             </Grid>
 

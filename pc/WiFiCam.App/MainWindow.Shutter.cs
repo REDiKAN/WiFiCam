@@ -5,12 +5,13 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using WiFiCam.Models;
 using WiFiCam.Services;
 
 namespace WiFiCam;
 
-// Приватная шторка (чёрный кадр в виртуальную камеру), глобальная горячая клавиша Ctrl+Alt+S
-// и снимок текущего кадра в буфер обмена.
+// Приватная шторка (экран шторки в виртуальную камеру: чёрный кадр, надпись, таймер, фон),
+// глобальная горячая клавиша Ctrl+Alt+S и снимок текущего кадра в буфер обмена.
 public partial class MainWindow
 {
     private const int WmHotkey = 0x0312;
@@ -31,6 +32,10 @@ public partial class MainWindow
     private bool _hotkeyRegistered;
     private string _shutterHotkeyText = "Ctrl+Alt+S";
     private DispatcherTimer? _snapshotFeedbackTimer;
+    private readonly MicrophoneMeter _micMeter = new();
+
+    /// <summary>Захват микрофона ПК для сигналограммы голоса на экране шторки (и в предпросмотре настроек).</summary>
+    internal MicrophoneMeter MicrophoneMeter => _micMeter;
 
     /// <summary>Подготовка шторки и регистрация глобальной горячей клавиши после создания окна.</summary>
     private void InitShutter()
@@ -97,6 +102,37 @@ public partial class MainWindow
         SetShutter(BtnShutter.IsChecked == true);
     }
 
+    /// <summary>Содержимое экрана шторки (из окна настроек): сохранить и сразу применить к потоку.</summary>
+    internal void ApplyShutterSettings(ShutterSettings settings)
+    {
+        _settings.Shutter = settings.Clone();
+        _settingsService.Save(_settings);
+        _pipeline.SetShutterSettings(_settings.Shutter);
+        UpdateMicrophoneMeter();
+        UpdateShutterUi();
+    }
+
+    /// <summary>Захват микрофона нужен только при включённой сигналограмме голоса.</summary>
+    private void UpdateMicrophoneMeter()
+    {
+        try
+        {
+            if (_settings.Shutter.ShowSignalgram)
+                _micMeter.Start(_settings.Shutter.MicDeviceName);
+            else
+                _micMeter.Stop();
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Microphone meter error: " + ex.Message);
+        }
+    }
+
+    /// <summary>Сколько времени прошло с открытия шторки (для таймера в предпросмотре настроек).</summary>
+    internal TimeSpan ShutterElapsed => _pipeline.ShutterElapsed;
+
+    internal bool IsShutterOn => _pipeline.Shutter;
+
     /// <summary>Синхронизирует кнопку, оверлей на превью и пункт меню трея с состоянием шторки.</summary>
     private void UpdateShutterUi()
     {
@@ -106,8 +142,10 @@ public partial class MainWindow
 
         if (ShutterOverlay != null)
         {
-            ShutterOverlay.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-            if (on && ShutterOverlay.Child is StackPanel sp && sp.Children.Count > 1 &&
+            // Если у шторки задана своя надпись/таймер/фон, бейдж не показываем — в превью виден сам экран шторки.
+            bool custom = _settings.Shutter.HasContent;
+            ShutterOverlay.Visibility = on && !custom ? Visibility.Visible : Visibility.Collapsed;
+            if (on && !custom && ShutterOverlay.Child is StackPanel sp && sp.Children.Count > 1 &&
                 sp.Children[1] is TextBlock tb)
             {
                 string hotkey = _hotkeyRegistered ? _shutterHotkeyText : Loc.T("горячая клавиша занята");
@@ -117,8 +155,8 @@ public partial class MainWindow
         }
 
         BtnShutter.ToolTip = _hotkeyRegistered
-            ? Loc.F("Приватная шторка: чёрный кадр в виртуальную камеру ({0})", _shutterHotkeyText)
-            : Loc.T("Приватная шторка: чёрный кадр в виртуальную камеру");
+            ? Loc.F("Приватная шторка: экран-заглушка в виртуальную камеру ({0}). Надпись, таймер и фон — в «Настройки… → Шторка».", _shutterHotkeyText)
+            : Loc.T("Приватная шторка: экран-заглушка в виртуальную камеру. Надпись, таймер и фон — в «Настройки… → Шторка».");
         UpdateTrayShutterItem();
     }
 
